@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { ChevronLeft, Clock3, Loader2, RefreshCw, Square } from 'lucide-react';
-import type { BackgroundTask, BackgroundTaskPage, BackgroundTaskEvent, BackgroundTaskFollowup, TaskPlan } from '../../../packages/core/src/tasks';
+import type { BackgroundTask, BackgroundTaskPage, BackgroundTaskEvent, BackgroundTaskFollowup, BackgroundTaskWorker, TaskPlan } from '../../../packages/core/src/tasks';
 import { WorkspaceReceipts } from './personal-skills';
 import { errorMessage, request } from './api';
 import './background-tasks.css';
@@ -20,6 +20,15 @@ const date = (value: string) => new Intl.DateTimeFormat('zh-CN', { month: 'short
 export function TaskPlanDetails({ plan }: { plan: TaskPlan }) {
   const labels = { pending:'待执行',in_progress:'正在执行',completed:'Agent 标记完成',failed:'Agent 标记未完成' };
   return <section aria-label="Agent 任务计划"><h3>{plan.title}</h3><p className="task-explanation">这是 Agent 报告的工作状态，不是操作回执；资料是否已保存、回复是否成功请核对下方实际结果。</p><ol>{plan.steps.map(step=><li key={step.id}>{step.title} · {labels[step.status]}</li>)}</ol></section>;
+}
+
+export function TaskWorkerDetails({ workers, requestId, activeRequestId }: { workers: BackgroundTaskWorker[]; requestId: string; activeRequestId?: string }) {
+  if (!workers.length) return null;
+  const labels = { running: '正在执行', completed: 'Worker 已完成', failed: 'Worker 未完成', cancelled: 'Worker 已取消' };
+  return <section aria-label="Worker 执行"><h3>Worker 执行</h3><p className="task-explanation">Worker 结果供 Master 汇总，不代表资料已保存；请核对实际操作回执和最终回复。</p><ol>{workers.map(worker => <li key={`${worker.requestId}:${worker.workerId}`}>
+    <p>{worker.requestId === requestId ? '原始请求' : worker.requestId === activeRequestId ? '当前追加要求' : '先前追加要求'} · {labels[worker.status]} · <time dateTime={worker.startedAt}>{date(worker.startedAt)}</time></p>
+    {worker.summary && <p className="task-explanation">{worker.summary}</p>}{worker.errorCode && <p className="task-explanation">{worker.errorCode}</p>}
+  </li>)}</ol></section>;
 }
 
 function TaskTimeline({task,onChanged,onOpenConversation}:{task:BackgroundTask;onChanged():void;onOpenConversation(id:string):Promise<void>}) {
@@ -52,6 +61,7 @@ function TaskTimeline({task,onChanged,onOpenConversation}:{task:BackgroundTask;o
     catch(reason){setError(errorMessage(reason));}finally{setBusy(false);}
   }
   return <div className="task-timeline"><button className="text-button" onClick={()=>setOpen(value=>!value)}>{open?'收起任务详情':'查看计划、步骤与追加要求'}</button>{open && <>
+    <TaskWorkerDetails workers={outcome?.workers ?? task.workers ?? []} requestId={task.requestId} activeRequestId={outcome?.activeRequestId ?? task.activeRequestId}/>
     {(outcome?.plan ?? task.plan) && <TaskPlanDetails plan={(outcome?.plan ?? task.plan)!}/>}
     {outcome && <p>操作结果：{outcome.executionOutcome==='succeeded'?'任务完成':outcome.executionOutcome==='partial'?'已有操作成功，仍需核查':outcome.executionOutcome==='not_started'?'尚未开始':'结果待核查'} · 已确认成功回执 {outcome.successfulOperations??0} 项 · 回复：{outcome.replyStatus==='completed'?'已完成':outcome.replyStatus==='failed'?'未完成':'处理中或等待确认'}</p>}
     <ol aria-label="任务事件时间线">{events.map(event=><li key={event.id}><time dateTime={event.createdAt}>{date(event.createdAt)}</time> · {event.kind==='status'?taskStatusLabel({status:event.text as BackgroundTask['status'],cancelRequested:false}):event.text}</li>)}</ol>

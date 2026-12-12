@@ -6,6 +6,51 @@ import { expect, it, vi } from 'vitest';
 import { textToDocument, type Note } from '../../core/src/index.ts';
 import { generateConversationReply } from './index.ts';
 
+it('restores completed delegation reads and quotas without rerunning workers after clarification', async () => {
+  const checkpointer = new MemorySaver(); const threadId = randomUUID();
+  const execute = vi.fn(async () => ({ outcome: 'succeeded', items: [] }));
+  const input = { instruction: 'Read folder facts and clarify', note: null, history: [], workspace: { execute } };
+  const model = fakeModel()
+    .respond(new AIMessage({ id: 'parent-delegation', content: '', tool_calls: [{ id: 'delegate-call', name: 'delegate_task', args: { task: 'Read folders' } }] }))
+    .respondWithTools(Array.from({ length: 12 }, () => ({ name: 'list_folders', args: {} })))
+    .respond(new AIMessage('Read twelve folder pages'))
+    .respondWithTools([{ name: 'ask_user', args: { question: 'Continue?' } }]);
+  let pending: { pending: { id: string }; messages: never[] } | undefined;
+  try { await generateConversationReply({ ...input, model, durable: { checkpointer, threadId } }); }
+  catch (error) { pending = (error as { suspension: typeof pending }).suspension; if (!pending) throw error; }
+  expect(pending).toBeDefined();
+  if (!pending) throw new Error('Expected suspension');
+  expect(execute).toHaveBeenCalledTimes(12);
+  const resumed = fakeModel().respondWithTools([{ name: 'list_folders', args: {} }]).respond(new AIMessage('Quota reached'));
+  const result = await generateConversationReply({ ...input, model: resumed, durable: { checkpointer, threadId, existingToolMessages: pending.messages, resume: { pendingId: pending.pending.id, answer: 'yes' } } });
+  expect(execute).toHaveBeenCalledTimes(12);
+  expect(result.businessResults?.filter(entry => entry.tool === 'list_folders' && (entry.data as { outcome?: string }).outcome === 'succeeded')).toHaveLength(12);
+  expect(result.businessResults).toContainEqual(expect.objectContaining({ tool: 'list_folders', data: expect.objectContaining({ code: 'WORKSPACE_CALL_LIMIT' }) }));
+  expect(resumed.callCount).toBe(2);
+});
+
+it('executes all four durable delegations instead of dropping graph fanout beyond concurrency two', async () => {
+  const events: unknown[] = [];
+  const model = fakeModel().respond(new AIMessage({ id: 'parent-batch', content: '', tool_calls: Array.from({ length: 4 }, (_, index) => ({ id: `delegate-${index}`, name: 'delegate_task', args: { task: `part ${index}` } })) }));
+  for (let index = 0; index < 4; index++) model.respond(new AIMessage({ id: `worker-${index}`, content: `facts ${index}` }));
+  model.respond(new AIMessage({ id: 'parent-summary', content: 'All four combined' }));
+  const result = await generateConversationReply({ model, instruction: 'Research four parts', history: [], note: null, durable: { checkpointer: new MemorySaver(), threadId: randomUUID() }, onEvent: async event => { events.push(event); } });
+  expect(result.content).toBe('All four combined');
+  expect(events.filter(event => (event as {worker?:{status:string}}).worker?.status === 'completed')).toHaveLength(4);
+  expect(model.callCount).toBe(6);
+});
+
+it('does not start a Worker in the same interrupting batch as clarification', async () => {
+  const events: unknown[] = [];
+  const model = fakeModel().respond(new AIMessage({ content: '', tool_calls: [{ id: 'delegate', name: 'delegate_task', args: { task: 'research' } }, { id: 'ask', name: 'ask_user', args: { question: 'Which source?' } }] }));
+  let pending: unknown;
+  try { await generateConversationReply({ model, instruction: 'Research', history: [], note: null, durable: { checkpointer: new MemorySaver(), threadId: randomUUID() }, onEvent: async event => { events.push(event); } }); }
+  catch (error) { pending = (error as {suspension:unknown}).suspension; }
+  expect(pending).toMatchObject({ status: 'waiting_input' });
+  expect(events.some(event => (event as {kind:string}).kind === 'worker')).toBe(false);
+  expect(model.callCount).toBe(1);
+});
+
 it('does not inject a disabled clarification tool into durable execution', async () => {
   const model = fakeModel().respond(new AIMessage('reply'));
   const bind = vi.spyOn(model, 'bindTools');

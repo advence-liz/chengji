@@ -8,6 +8,38 @@ import * as runtime from './index.ts';
 
 afterEach(() => vi.unstubAllEnvs());
 
+it('delegates a bounded read-only worker, then lets the master summarize without sharing history or methods', async () => {
+  const events: unknown[] = [];
+  const model = fakeModel()
+    .respondWithTools([{ name: 'delegate_task', args: { task: 'Find folder facts', context: 'one bounded reference' } }])
+    .respondWithTools([{ name: 'list_folders', args: {} }])
+    .respond(new AIMessage('Worker found the folder'))
+    .respond(new AIMessage('Master summary'));
+  const bind = vi.spyOn(model, 'bindTools');
+  const execute = vi.fn(async () => ({ outcome: 'succeeded', items: [] }));
+  const result = await runtime.generateConversationReply({ model, instruction: 'Research and summarize', note: null, history: [], workspace: { execute }, allowWorkspaceWrites: true, disabledTools: ['list_notes'], selectedSkill: { name: 'private-method', instructions: 'PRIVATE_METHOD' }, onEvent: async event => { events.push(event); } });
+  expect(result.content).toBe('Master summary');
+  expect(execute).toHaveBeenCalledTimes(1);
+  expect(bind.mock.calls[0][0].map(entry => entry.name)).toContain('delegate_task');
+  const workerNames = bind.mock.calls[1][0].map(entry => entry.name);
+  expect(workerNames).toContain('list_folders');
+  expect(workerNames).not.toContain('list_notes');
+  expect(JSON.stringify(model.calls[1].messages)).not.toContain('PRIVATE_METHOD');
+  expect(model.calls[1].messages.filter(message => message.type === 'human')).toHaveLength(1);
+  expect(workerNames).not.toEqual(expect.arrayContaining(['delegate_task']));
+  for (const name of ['create_note', 'update_task_plan', 'ask_user', 'suggest_personal_memory', 'run_script']) expect(workerNames).not.toContain(name);
+  expect(events).toContainEqual(expect.objectContaining({ kind: 'worker', worker: expect.objectContaining({ status: 'completed', workerId: expect.any(String) }) }));
+});
+
+it('runs all Worker tool calls serially before taking its final answer', async () => {
+  const lookup = vi.fn(async () => 'read');
+  const model = fakeModel().respondWithTools(Array.from({ length: 12 }, () => ({ name: 'lookup', args: {} }))).respond(new AIMessage('Final worker answer'));
+  const { invokeAgent } = await import('./runtime.ts');
+  const result = await bounded(undefined, signal => invokeAgent({ model, tools: [tool(lookup, { name: 'lookup', description: 'read', schema: z.object({}) })], systemPrompt: 'Read', messages: [new HumanMessage('Read')], signal, maxConcurrency: 1, agentRole: 'worker' }));
+  expect(result).toBe('Final worker answer');
+  expect(lookup).toHaveBeenCalledTimes(12);
+});
+
 it('exposes exactly caller-authorized tools even when legacy ephemeral reading is requested', async () => {
   const model = fakeModel().respond(new AIMessage('Done'));
   const bind = vi.spyOn(model, 'bindTools');

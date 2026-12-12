@@ -9,6 +9,14 @@ it('shows configured and observed models, actual tools and call identity without
  expect(html).toContain('本轮工具');expect(html).toContain('read_note');expect(html).toContain('run_script');expect(html).toContain('call-safe');
  expect(html).toContain('0／未知');
 });
+it('labels worker diagnostics separately from the master and legacy unknown role',()=>{
+ const workerId='00000000-0000-4000-8000-000000000003';
+ const worker=renderToStaticMarkup(createElement(RuntimeDiagnosticEntry,{diagnostic:{...diagnostic,agentRole:'worker',workerId}}));
+ const master=renderToStaticMarkup(createElement(RuntimeDiagnosticEntry,{diagnostic:{...diagnostic,agentRole:'master'}}));
+ const legacy=renderToStaticMarkup(createElement(RuntimeDiagnosticEntry,{diagnostic}));
+ expect(worker).toContain('Worker');expect(worker).toContain(workerId);
+ expect(master).toContain('Master');expect(legacy).toContain('Agent 身份未知');
+});
 it('distinguishes an empty actual set from unobserved legacy metadata',()=>{
  const empty=renderToStaticMarkup(createElement(RuntimeDiagnosticEntry,{diagnostic:{...diagnostic,availableTools:[]}}));
  const unknown=renderToStaticMarkup(createElement(RuntimeDiagnosticEntry,{diagnostic:{...diagnostic,availableTools:null,observedModel:null}}));

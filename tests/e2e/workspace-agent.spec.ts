@@ -9,7 +9,7 @@ import { test, expect, type Page } from '@playwright/test';
 import { createApp } from '../../apps/api/src/app.ts';
 import { registerAgentRoutes } from '../../apps/api/src/agent-routes.ts';
 import { registerStaticWeb } from '../../apps/api/src/static-web.ts';
-import { textToDocument } from '../../packages/core/src/index.ts';
+import { textToDocument, type ConversationDetail } from '../../packages/core/src/index.ts';
 
 const database = `workspace_agent_browser_${randomUUID().replaceAll('-', '')}`;
 const databaseUrl = new URL(process.env.AI_NOTES_TEST_DATABASE_URL ?? 'postgres://postgres@127.0.0.1:55439/ainotes');
@@ -137,8 +137,16 @@ test('executes isolated scripts, persists and downloads authorized artifacts and
   await page.getByRole('textbox', { name: '发送给 AI 助手', exact: true }).fill('这次授权保存预算表');
   const generation = page.waitForResponse(response => response.request().method() === 'POST' && response.url().includes('/messages?'));
   await page.getByRole('button', { name: '发送消息', exact: true }).click();
-  const generatedTurn = await (await generation).json();
-  expect(generatedTurn.messages.at(-1).businessResults).toMatchObject([{ tool: 'run_script', data: { outcome: 'succeeded', saved: true, value: { total: 42 } } }]);
+  const response = await generation;
+  expect(response.status()).toBe(200);
+  expect(response.headers()['content-type']).toContain('text/event-stream');
+  expect(await response.text()).toContain('"kind":"turn_end","status":"completed"');
+  const conversationId = new URL(response.url()).pathname.match(/^\/api\/conversations\/([^/]+)\/messages$/)![1];
+  const stored = await page.request.get(`${baseURL}/api/conversations/${conversationId}`);
+  expect(stored.status()).toBe(200);
+  const generatedTurn = await stored.json() as ConversationDetail;
+  expect(generatedTurn.messages.at(-1)?.status).toBe('completed');
+  expect(generatedTurn.messages.at(-1)?.businessResults).toMatchObject([{ tool: 'run_script', data: { outcome: 'succeeded', saved: true, value: { total: 42 } } }]);
   const source = log.getByRole('link', { name: '下载版本 1 原件', exact: true });
   await expect(source).toBeVisible();
   await expect(log).toContainText('操作已完成'); await expect(consent).not.toBeChecked();

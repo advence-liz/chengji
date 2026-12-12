@@ -4,14 +4,15 @@ import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type { Pool, PoolClient } from 'pg';
 import { z } from 'zod';
 import { DomainError } from '../../../packages/core/src/index.ts';
-import { backgroundTaskInputSchema, taskPlanSchema, type BackgroundTask, type BackgroundTaskExecutionInput, type BackgroundTaskInput, type BackgroundTaskPage, type TaskPlan } from '../../../packages/core/src/tasks.ts';
+import { backgroundTaskInputSchema, taskPlanSchema, workerExecutionSchema, type WorkerExecution, type BackgroundTaskWorker, type BackgroundTask, type BackgroundTaskExecutionInput, type BackgroundTaskInput, type BackgroundTaskPage, type TaskPlan } from '../../../packages/core/src/tasks.ts';
 import { validateTaskPlanTransition } from '../../../packages/agent/src/task-plan.ts';
 import type { TaskRecoveryDecision } from './task-recovery.ts';
 import { transaction } from './store.ts';
 
 type Row = Record<string, unknown>;
 const taskEventSchema = z.object({
-  kind: z.enum(['plan', 'step', 'tool', 'result']), text: z.string().min(1).max(2000),
+  kind: z.enum(['plan', 'step', 'tool', 'result', 'worker']), text: z.string().min(1).max(2000),
+  worker: workerExecutionSchema.optional(),
   toolName: z.string().regex(/^[a-z][a-z0-9_]{0,79}$/).optional(),
   errorCode: z.string().regex(/^[A-Z][A-Z0-9_]{0,79}$/).optional(),
   plan: taskPlanSchema.optional(),
@@ -44,9 +45,29 @@ function mapTask(row: Row): BackgroundTask {
     id: String(row.id), conversationId: String(row.conversation_id), requestId: String(row.request_id), activeRequestId:row.active_followup ? String(row.active_followup) : String(row.request_id), input: backgroundTaskInputSchema.parse(row.input),
     status: row.status as BackgroundTask['status'], attempt: Number(row.attempt), progress: Number(row.progress), result: row.result ?? null,
     error: row.error ? String(row.error) : null, cancelRequested: Boolean(row.cancel_requested),
+    workers: (row.workers ?? []) as BackgroundTaskWorker[],
     ...(row.plan ? { plan: taskPlanSchema.parse(row.plan), planRequestId: String(row.plan_request_id) } : {}),
     createdAt: date(row.created_at)!, updatedAt: date(row.updated_at)!, startedAt: date(row.started_at), finishedAt: date(row.finished_at),
   };
+}
+async function appendWorkerEvent(client: PoolClient, taskId: string, text: string, worker: WorkerExecution) {
+  // requestId belongs only to the owner-derived task snapshot, never to model events.
+  const { workerId, status, startedAt, finishedAt, summary, errorCode } = worker;
+  const execution = { workerId, status, startedAt, finishedAt, summary, errorCode };
+  await client.query("INSERT INTO background_task_events(task_id,kind,text,worker) SELECT $1,'worker',$2,$3 WHERE (SELECT count(*) FROM background_task_events WHERE task_id=$1)<1000", [taskId,text,JSON.stringify(execution)]);
+}
+async function finalizeWorkers(client: PoolClient, task: Row) {
+  if (!['completed','failed','cancelled','unknown'].includes(String(task.status))) return;
+  const requestId = String(task.active_followup ?? task.request_id);
+  const workers = (task.workers ?? []) as BackgroundTaskWorker[];
+  const finishedAt = new Date().toISOString();
+  const next = workers.map(worker => worker.requestId === requestId && worker.status === 'running'
+    ? { ...worker, status: task.status === 'cancelled' ? 'cancelled' as const : 'failed' as const, finishedAt, errorCode: task.status === 'cancelled' ? 'WORKER_CANCELLED' : 'WORKER_INTERRUPTED' }
+    : worker);
+  if (isDeepStrictEqual(workers,next)) return;
+  await client.query('UPDATE background_tasks SET workers=$2 WHERE id=$1',[task.id,JSON.stringify(next)]);
+  for (let index=0;index<next.length;index++) if (next[index] !== workers[index]) await appendWorkerEvent(client,String(task.id),'Worker 执行未完成',next[index]);
+  task.workers = next;
 }
 export async function migrateBackgroundTasks(pool: Pool) {
   await pool.query(`CREATE TABLE IF NOT EXISTS background_task_locks (name text PRIMARY KEY);
@@ -72,6 +93,8 @@ export async function migrateBackgroundTasks(pool: Pool) {
     CREATE TABLE IF NOT EXISTS background_task_followups(id uuid PRIMARY KEY,task_id uuid NOT NULL,content text NOT NULL,status text NOT NULL DEFAULT 'queued',error text,created_at timestamptz NOT NULL DEFAULT now(),updated_at timestamptz NOT NULL DEFAULT now());
     CREATE INDEX IF NOT EXISTS background_task_followups_task_idx ON background_task_followups(task_id,created_at,id);
     CREATE TABLE IF NOT EXISTS background_task_events(id bigserial PRIMARY KEY,task_id uuid NOT NULL,kind text NOT NULL,text text NOT NULL,created_at timestamptz NOT NULL DEFAULT now());
+    ALTER TABLE background_tasks ADD COLUMN IF NOT EXISTS workers jsonb NOT NULL DEFAULT '[]'::jsonb;
+    ALTER TABLE background_task_events ADD COLUMN IF NOT EXISTS worker jsonb;
     ALTER TABLE background_task_events ADD COLUMN IF NOT EXISTS plan jsonb;
     ALTER TABLE background_task_events ADD COLUMN IF NOT EXISTS tool_name text;
     ALTER TABLE background_task_events ADD COLUMN IF NOT EXISTS error_code text;
@@ -149,8 +172,13 @@ export function registerBackgroundTasks(app: FastifyInstance, { pool, requireUse
     }, delay);
     pollTimer.unref();
   };
+  const finishUpdate = (query: string, values: unknown[]) => transaction(pool, async client => {
+    const result = await client.query(`${query} RETURNING *`,values);
+    for (const task of result.rows) await finalizeWorkers(client,task);
+    return result;
+  });
   const markAborted = async (run: ActiveRun) => {
-    await pool.query(`UPDATE background_tasks SET status=CASE WHEN cancel_requested THEN 'cancelled' ELSE 'failed' END,
+    await finishUpdate(`UPDATE background_tasks SET status=CASE WHEN cancel_requested THEN 'cancelled' ELSE 'failed' END,
       error=CASE WHEN cancel_requested THEN $3 ELSE $4 END,result=NULL,progress=0,finished_at=now(),updated_at=now()
       WHERE id=$1 AND owner_token=$2 AND status='running'`, [run.id, run.token, cancelled, abortError(run.controller.signal)]);
   };
@@ -194,9 +222,23 @@ export function registerBackgroundTasks(app: FastifyInstance, { pool, requireUse
         run.controller.signal.throwIfAborted();
         const value = taskEventSchema.parse(event);
         if (value.plan && !['plan','step'].includes(value.kind)) throw new DomainError('INVALID_PLAN_EVENT','计划快照只能由计划或步骤事件携带');
+        if ((value.kind === 'worker') !== Boolean(value.worker) || (value.kind === 'worker' && (value.plan || value.toolName || value.errorCode))) throw new DomainError('INVALID_WORKER_EVENT','Worker 快照只能由 Worker 事件携带');
         await transaction(pool, async client => {
-          const owned = await client.query("SELECT plan,plan_request_id FROM background_tasks WHERE id=$1 AND owner_token=$2 AND status='running' AND cancel_requested=false AND lease_expires_at>now() FOR UPDATE", [run.id,run.token]);
+          const owned = await client.query("SELECT plan,plan_request_id,workers FROM background_tasks WHERE id=$1 AND owner_token=$2 AND status='running' AND cancel_requested=false AND lease_expires_at>now() FOR UPDATE", [run.id,run.token]);
           if (!owned.rowCount) throw new DomainError('TASK_INTERRUPTED',interrupted,409);
+          if (value.worker) {
+            const workers = (owned.rows[0].workers ?? []) as BackgroundTaskWorker[];
+            const previous = workers.find(worker => worker.requestId === requestId && worker.workerId === value.worker!.workerId);
+            const next = { ...value.worker, requestId };
+            if (previous && isDeepStrictEqual(previous,next)) return;
+            if ((value.worker.status === 'running' && value.worker.finishedAt) || (value.worker.finishedAt && Date.parse(value.worker.finishedAt) < Date.parse(value.worker.startedAt))) throw new DomainError('INVALID_WORKER_EVENT','Worker 完成时间与状态不一致');
+            if (previous && (previous.status !== 'running' || previous.startedAt !== next.startedAt)) throw new DomainError('INVALID_WORKER_TRANSITION','Worker 终态不能回退或覆盖');
+            if (!previous && (value.worker.status !== 'running' || workers.filter(worker => worker.requestId === requestId).length >= 4)) throw new DomainError('WORKER_LIMIT','每个请求最多启动四个 Worker');
+            const snapshot = previous ? workers.map(worker => worker === previous ? next : worker) : [...workers,next];
+            await client.query('UPDATE background_tasks SET workers=$3 WHERE id=$1 AND owner_token=$2',[run.id,run.token,JSON.stringify(snapshot)]);
+            await appendWorkerEvent(client,run.id,value.text,value.worker);
+            return;
+          }
           if (value.plan) {
             const previous = owned.rows[0].plan_request_id === requestId ? owned.rows[0].plan as TaskPlan | undefined : undefined;
             validateTaskPlanTransition(previous ?? undefined,value.plan);
@@ -210,10 +252,10 @@ export function registerBackgroundTasks(app: FastifyInstance, { pool, requireUse
       else {
         const serialized = JSON.stringify(result ?? null);
         const output = Buffer.byteLength(serialized) > 2 * 1024 * 1024 ? { truncated: true, conversationId: payload.conversationId, notice: '任务已结束，完整结果请打开对话查看。' } : result ?? null;
-        const completed = await pool.query(`UPDATE background_tasks SET status='completed',progress=1,result=$3,error=NULL,finished_at=now(),updated_at=now()
-          WHERE id=$1 AND owner_token=$2 AND status='running' AND cancel_requested=false AND lease_expires_at>now() RETURNING id`, [run.id, run.token, JSON.stringify(output)]);
+        const completed = await finishUpdate(`UPDATE background_tasks SET status='completed',progress=1,result=$3,error=NULL,finished_at=now(),updated_at=now()
+          WHERE id=$1 AND owner_token=$2 AND status='running' AND cancel_requested=false AND lease_expires_at>now()`, [run.id, run.token, JSON.stringify(output)]);
         if (!completed.rowCount) {
-          await pool.query(`UPDATE background_tasks SET status=CASE WHEN cancel_requested THEN 'cancelled' ELSE 'failed' END,
+          await finishUpdate(`UPDATE background_tasks SET status=CASE WHEN cancel_requested THEN 'cancelled' ELSE 'failed' END,
             result=NULL,error=CASE WHEN cancel_requested THEN $3 ELSE $4 END,progress=0,finished_at=now(),updated_at=now()
             WHERE id=$1 AND owner_token=$2 AND status='running'`, [run.id, run.token, cancelled, interrupted]);
         }
@@ -221,11 +263,11 @@ export function registerBackgroundTasks(app: FastifyInstance, { pool, requireUse
     } catch (reason) {
       if (run.controller.signal.aborted) await markAborted(run);
       else if (reason instanceof DomainError && ['AGENT_WAITING_APPROVAL','AGENT_WAITING_INPUT'].includes(reason.code)) {
-        await pool.query(`UPDATE background_tasks SET status=CASE WHEN cancel_requested THEN 'cancelled' WHEN resume_requested THEN 'queued' ELSE $3 END,
+        await finishUpdate(`UPDATE background_tasks SET status=CASE WHEN cancel_requested THEN 'cancelled' WHEN resume_requested THEN 'queued' ELSE $3 END,
           resume_requested=false,result=NULL,error=CASE WHEN cancel_requested THEN $4 ELSE NULL END,finished_at=CASE WHEN cancel_requested THEN now() ELSE NULL END,updated_at=now()
           WHERE id=$1 AND owner_token=$2 AND status='running' AND lease_expires_at>now()`, [run.id,run.token,reason.code==='AGENT_WAITING_APPROVAL'?'waiting_approval':'waiting_input',cancelled]);
       }
-      else await pool.query(`UPDATE background_tasks SET status=CASE WHEN cancel_requested THEN 'cancelled' ELSE 'failed' END,
+      else await finishUpdate(`UPDATE background_tasks SET status=CASE WHEN cancel_requested THEN 'cancelled' ELSE 'failed' END,
         result=NULL,error=CASE WHEN cancel_requested THEN $3 ELSE $4 END,progress=0,finished_at=now(),updated_at=now()
         WHERE id=$1 AND owner_token=$2 AND status='running'`, [run.id, run.token, cancelled, reason instanceof DomainError ? reason.message : '后台任务未完成。请核查对话和执行回执后再重试。']);
     } finally {
@@ -243,7 +285,7 @@ export function registerBackgroundTasks(app: FastifyInstance, { pool, requireUse
           if (pending.rowCount) await client.query("UPDATE background_tasks SET status='queued',active_followup=NULL,owner_token=NULL,lease_expires_at=NULL,finished_at=NULL WHERE id=$1 AND owner_token=$2", [run.id,run.token]);
         }
       }).catch(() => undefined);
-      await pool.query(`UPDATE background_tasks SET
+      await finishUpdate(`UPDATE background_tasks SET
         status=CASE WHEN status='running' THEN CASE WHEN cancel_requested THEN 'cancelled' ELSE 'failed' END ELSE status END,
         error=CASE WHEN status='running' THEN CASE WHEN cancel_requested THEN $3 ELSE $4 END ELSE error END,
         result=CASE WHEN status='running' THEN NULL ELSE result END,finished_at=CASE WHEN status='running' THEN now() ELSE finished_at END,
@@ -260,11 +302,12 @@ export function registerBackgroundTasks(app: FastifyInstance, { pool, requireUse
         const expired = await client.query("SELECT * FROM background_tasks WHERE status='running' AND owner_token IS NOT NULL AND lease_expires_at<=now() ORDER BY created_at,id LIMIT 4 FOR UPDATE SKIP LOCKED");
         for (const task of expired.rows) if (await recoverExpired(client,task) === 'waiting') waiting.push(String(task.id));
       }
-      await client.query(`UPDATE background_tasks SET status=CASE WHEN status='running' THEN CASE WHEN cancel_requested THEN 'cancelled' ELSE 'failed' END ELSE status END,
+      const expiredTasks = await client.query(`UPDATE background_tasks SET status=CASE WHEN status='running' THEN CASE WHEN cancel_requested THEN 'cancelled' ELSE 'failed' END ELSE status END,
         error=CASE WHEN status='running' THEN CASE WHEN cancel_requested THEN $1 ELSE $2 END ELSE error END,
         result=CASE WHEN status='running' THEN NULL ELSE result END,finished_at=CASE WHEN status='running' THEN now() ELSE finished_at END,
         owner_token=NULL,lease_expires_at=NULL,updated_at=now()
-        WHERE owner_token IS NOT NULL AND lease_expires_at<=now() AND NOT(id=ANY($3::uuid[]))`, [cancelled, interrupted, waiting]);
+        WHERE owner_token IS NOT NULL AND lease_expires_at<=now() AND NOT(id=ANY($3::uuid[])) RETURNING *`, [cancelled, interrupted, waiting]);
+      for (const task of expiredTasks.rows) await finalizeWorkers(client,task);
       await client.query("UPDATE background_task_followups f SET status=t.status,error=t.error,updated_at=now() FROM background_tasks t WHERE t.id=f.task_id AND t.active_followup=f.id AND t.status IN ('failed','cancelled') AND t.owner_token IS NULL AND f.status='running'");
       const occupied = await client.query('SELECT count(*)::int AS count FROM background_tasks WHERE owner_token IS NOT NULL');
       if (occupied.rows[0].count >= 4 || closing) return null;
@@ -313,6 +356,7 @@ export function registerBackgroundTasks(app: FastifyInstance, { pool, requireUse
       const result = await client.query(`UPDATE background_tasks SET cancel_requested=true,resume_requested=false,status=CASE WHEN status='running' THEN status ELSE 'cancelled' END,
         error=CASE WHEN status='running' THEN error ELSE $3 END,finished_at=CASE WHEN status='running' THEN finished_at ELSE now() END,updated_at=now()
         WHERE id=$1 AND user_id=$2 RETURNING *`,[id,userId,cancelled]);
+      await finalizeWorkers(client,result.rows[0]);
       return mapTask(result.rows[0]);
     });
     const run=active.get(id);
@@ -395,8 +439,8 @@ export function registerBackgroundTasks(app: FastifyInstance, { pool, requireUse
     const userId = await requireUser(request); const id = uuid.parse((request.params as { id: string }).id);
     const task = await owned(pool,userId,id);
     const { after, limit } = z.object({ after: z.coerce.number().int().min(0).max(Number.MAX_SAFE_INTEGER).default(0), limit: z.coerce.number().int().min(1).max(100).default(50) }).strict().parse(request.query);
-    const events = await pool.query('SELECT id,kind,text,created_at,plan,tool_name,error_code FROM background_task_events WHERE task_id=$1 AND id>$2 ORDER BY id LIMIT $3', [id,after,limit+1]);
-    const items = events.rows.slice(0,limit).map(row => ({ id:Number(row.id),kind:row.kind,text:row.text,createdAt:date(row.created_at), ...(row.plan ? {plan:taskPlanSchema.parse(row.plan)} : {}), ...(row.tool_name ? {toolName:row.tool_name} : {}), ...(row.error_code ? {errorCode:row.error_code} : {}) }));
+    const events = await pool.query('SELECT id,kind,text,created_at,plan,tool_name,error_code,worker FROM background_task_events WHERE task_id=$1 AND id>$2 ORDER BY id LIMIT $3', [id,after,limit+1]);
+    const items = events.rows.slice(0,limit).map(row => ({ id:Number(row.id),kind:row.kind,text:row.text,createdAt:date(row.created_at), ...(row.worker ? {worker:workerExecutionSchema.parse(row.worker)} : {}), ...(row.plan ? {plan:taskPlanSchema.parse(row.plan)} : {}), ...(row.tool_name ? {toolName:row.tool_name} : {}), ...(row.error_code ? {errorCode:row.error_code} : {}) }));
     return { items, nextCursor: events.rows.length>limit ? items.at(-1)!.id : null, ...(task.plan ? {plan:taskPlanSchema.parse(task.plan),planRequestId:String(task.plan_request_id)} : {}) };
   });
   app.get('/api/tasks/:id/followups', async request => {

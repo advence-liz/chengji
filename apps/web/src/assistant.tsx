@@ -10,6 +10,12 @@ import { PersonalSkills, TurnResources, WorkspaceReceipts, WorkspaceResults, typ
 import { BackgroundTasks, taskStatusLabel } from './background-tasks';
 import { AgentApprovals } from './agent-approvals';
 import { RuntimeManagement } from './runtime-management';
+import { ConversationWorkerCards } from './worker-cards';
+import { emptyAgentStream, reduceAgentStream, streamConversation, subscribeAgentStream, type AgentStreamView } from './agent-stream';
+import type { AgentStreamEnvelope } from '../../../packages/core/src/agent-stream';
+import { AgentStreamReply } from './stream-reply';
+import { SafeMarkdown } from './markdown';
+import { ScheduleVerificationCard } from './schedule-verification';
 import type { BackgroundTask } from '../../../packages/core/src/tasks';
 
 type Context = { id: string; title: string } | null;
@@ -41,6 +47,27 @@ export function Assistant({ active, blocked, onClose, beforeSend, onNoteChange, 
   const managing = useRef(false);
   const [extraView, setExtraView] = useState<'memory' | 'state' | 'archive' | 'skills' | 'tasks' | 'runtime' | null>(null);
   const [backgroundMode, setBackgroundMode] = useState(false);
+  const [streamMode, setStreamMode] = useState(true);
+  const [streamViews, setStreamViews] = useState<Record<string, AgentStreamView>>({});
+  const streams = useRef(new Map<string, AgentStreamView>());
+  const streamReaders = useRef(new Map<string, AbortController>());
+  const receiveStream = useCallback((id:string,version:number,event:AgentStreamEnvelope) => {
+    if(current.current!==id || selection.current!==version)return;
+    const view=reduceAgentStream(streams.current.get(event.requestId)??emptyAgentStream(event.requestId),event);
+    streams.current.set(event.requestId,view);
+    while(streams.current.size>8)streams.current.delete(streams.current.keys().next().value!);
+    setStreamViews(Object.fromEntries(streams.current));
+  },[]);
+  const streamNotice = useCallback((id:string,version:number,requestId:string) => {
+    if(current.current!==id || selection.current!==version)return;
+    streams.current.set(requestId,{...(streams.current.get(requestId)??emptyAgentStream(requestId)),notice:'STREAM_UNAVAILABLE'});
+    while(streams.current.size>8)streams.current.delete(streams.current.keys().next().value!);
+    setStreamViews(Object.fromEntries(streams.current));
+  },[]);
+  const stopReaders = useCallback(() => {
+    for(const reader of streamReaders.current.values())reader.abort();
+    streamReaders.current.clear();
+  },[]);
   const [backgroundNotice, setBackgroundNotice] = useState('');
   const pendingBackground = useRef<{ id: string; conversationId: string; turn: PendingTurn } | null>(null);
   const [contextNotes, setContextNotes] = useState<ContextNote[]>([]);
@@ -103,6 +130,7 @@ export function Assistant({ active, blocked, onClose, beforeSend, onNoteChange, 
     void refresh(id).then(() => loadHistory()).catch(reason => { if (current.current === id) setError(reason instanceof ApiError ? reason.message : errorMessage(reason)); });
   }, [refresh, loadHistory]);
   const open = useCallback(async (id: string) => {
+    stopReaders();
     const version = ++selection.current;
     fullTranscript.current = false;
     wantsFullTranscript.current = false;
@@ -116,7 +144,7 @@ export function Assistant({ active, blocked, onClose, beforeSend, onNoteChange, 
         setError(errorMessage(reason));
       }
     } finally { if (version === selection.current) setLoading(false); }
-  }, [refresh]);
+  }, [refresh,stopReaders]);
   useEffect(() => {
     let mounted = true;
     const restoredId = selectedConversation();
@@ -126,8 +154,8 @@ export function Assistant({ active, blocked, onClose, beforeSend, onNoteChange, 
       if (page.items[0]) return open(page.items[0].id);
       setLoading(false);
     }).catch((reason: unknown) => { if (mounted) { setError(errorMessage(reason)); if (!restoredId) setLoading(false); } });
-    return () => { mounted = false; ++selection.current; current.current = null; };
-  }, [loadHistory, open]);
+    return () => { mounted = false; stopReaders(); ++selection.current; current.current = null; };
+  }, [loadHistory, open,stopReaders]);
   useEffect(() => {
     const id = detail?.conversation.id;
     if (!id || !running) return;
@@ -149,6 +177,20 @@ export function Assistant({ active, blocked, onClose, beforeSend, onNoteChange, 
     const timer = setInterval(() => void poll(), 1500);
     return () => { disposed = true; clearInterval(timer); };
   }, [detail?.conversation.id, running, loadHistory]);
+  const streamRequest=detail?.messages.findLast(message=>message.role==='assistant')?.requestId;
+  const streamStatus=detail?.messages.findLast(message=>message.role==='assistant')?.status;
+  useEffect(() => {
+    const id=detail?.conversation.id;
+    if(!streamMode || !id || !streamRequest || posting || activeSends.current.has(id) || !['running','waiting_approval','waiting_input'].includes(streamStatus??''))return;
+    const version=selection.current,reader=new AbortController();
+    streamReaders.current.set(id,reader);
+    void subscribeAgentStream(`/api/conversations/${id}/requests/${streamRequest}/stream`,{
+      requestId:streamRequest,signal:reader.signal,after:streams.current.get(streamRequest)?.cursor??0,
+      onEvent:event=>receiveStream(id,version,event),onNotice:()=>streamNotice(id,version,streamRequest),
+    }).then(()=>{if(!reader.signal.aborted && current.current===id && selection.current===version)void refresh(id).catch(()=>undefined);}).catch(()=>{ /* Disconnecting a reader does not cancel the turn. Polling remains available. */ });
+    return ()=>{reader.abort();if(streamReaders.current.get(id)===reader)streamReaders.current.delete(id);};
+  },[detail?.conversation.id,streamRequest,streamStatus,streamMode,posting,receiveStream,streamNotice,refresh]);
+  useEffect(() => { if(!streamMode)stopReaders(); },[streamMode,stopReaders]);
   useEffect(() => {
     if (revealEarlier.current) { revealEarlier.current = false; messageLog.current?.scrollTo(0, 0); }
     else end.current?.scrollIntoView({ block: 'nearest' });
@@ -175,6 +217,7 @@ export function Assistant({ active, blocked, onClose, beforeSend, onNoteChange, 
     drafts.current.set(current.current ?? 'new', value); setInput(value);
   }
   function newConversation(withoutNote = false) {
+    stopReaders();
     ++selection.current; current.current = null; fullTranscript.current = false; wantsFullTranscript.current = false; remember(null);
     setDetail(null); setNewContext(withoutNote ? null : active); setInput(drafts.current.get('new') ?? ''); setHistoryOpen(false); setExtraView(null); setError(''); setLoading(false); setPosting(false);
     setContextNotes([]); setSkillId(null); setSkillPackageId(null); setAutoSkill(false); setMaterialScope('library'); setAllowWorkspaceWrites(false); setBackgroundMode(false); setBackgroundNotice(''); setManagement(null);
@@ -183,10 +226,25 @@ export function Assistant({ active, blocked, onClose, beforeSend, onNoteChange, 
     const full = fullTranscript.current;
     const version = selection.current;
     const send = Symbol();
+    const reader=new AbortController();
+    // A submitted POST owns acceptance and final reconciliation, not the visible selection.
+    // Navigation stops GET subscriptions, but must not abort an as-yet unaccepted send.
+    streamReaders.current.get(id)?.abort();
+    if(retry){
+      const old=streams.current.get(payload.requestId);
+      streams.current.set(payload.requestId,{...emptyAgentStream(payload.requestId),cursor:old?.cursor??0,generation:(old?.generation??0)+1});
+      setStreamViews(Object.fromEntries(streams.current));
+    }
     activeSends.current.set(id, send);
     if (current.current === id) { setPosting(true); setError(''); }
     try {
-      const value = await request<ConversationDetail>(...conversationRequest(id, payload, retry, full));
+      const [path,init]=conversationRequest(id,payload,retry,full);
+      const streamed=streamMode?await streamConversation(path,init,{
+        requestId:payload.requestId,signal:reader.signal,after:streams.current.get(payload.requestId)?.cursor??0,reconnectPath:`/api/conversations/${id}/requests/${payload.requestId}/stream`,
+        onEvent:event=>receiveStream(id,version,event),onNotice:()=>streamNotice(id,version,payload.requestId),
+      }):await request<ConversationDetail>(path,init);
+      const value=streamed??await refresh(id,full);
+      if(streamed===null&&!recordedTurn(value,payload))throw new Error('请求受理尚未确认');
       if (current.current === id && selection.current === version) setAllowWorkspaceWrites(false);
       if (pending.current.get(id) === payload) pending.current.delete(id);
       notifyChanges(value);
@@ -208,6 +266,7 @@ export function Assistant({ active, blocked, onClose, beforeSend, onNoteChange, 
       } catch { /* An unacknowledged first send keeps its idempotency key for retry. */ }
       if (current.current === id) setError(`${reason instanceof ApiError ? reason.message : errorMessage(reason)} 对话结果以服务端记录为准，可刷新检查或重试发送。`);
     } finally {
+      reader.abort();
       if (activeSends.current.get(id) === send) {
         activeSends.current.delete(id);
         if (current.current === id && selection.current === version) setPosting(false);
@@ -259,7 +318,7 @@ export function Assistant({ active, blocked, onClose, beforeSend, onNoteChange, 
     const content = detail.messages.find((item) => item.requestId === message.requestId && item.role === 'user')?.content;
     if (!content) return;
     const id = detail.conversation.id;
-    setDetail({ ...detail, messages: detail.messages.map((item) => item.id === message.id ? { ...item, status: 'running', error: null } : item) });
+    setDetail({ ...detail, messages: detail.messages.map((item) => item.id === message.id ? { ...item, status: 'running', error: null, workers: [] } : item) });
     await transmit(id, { ...sentTurns.current.get(message.requestId), requestId: message.requestId, content, noteId: detail.conversation.noteId, create: false }, true);
   }
   async function action(work: () => Promise<void>, full = wantsFullTranscript.current) {
@@ -305,12 +364,14 @@ export function Assistant({ active, blocked, onClose, beforeSend, onNoteChange, 
       <div ref={messageLog} className="assistant-content conversation-messages" role="log" aria-label="对话消息" aria-live="polite" aria-busy={loading}>
         {loading ? <p className="conversation-empty"><Loader2 size={16} className="spin" />正在读取对话…</p> : unavailable ? <div className="conversation-welcome"><h2>暂时无法打开这段对话</h2><p>请刷新对话重试，或新建对话。恢复前不会另建会话或更换参考笔记。</p></div> : !detail ? <div className="conversation-welcome"><span className="welcome-icon"><Sparkles size={24} /></span><h2>从一个想法开始</h2><p>{context ? '描述你的想法，AI 会整理后自动追加到关联笔记，保留原文。不满意可以说“撤回”，也可以点击追加记录中的撤回按钮。' : '聊旅行、梳理会议，或一起完善想法。对话会自动保存，不会自动写入笔记。'}</p><div className="assistant-suggestions">{(context ? ['把这篇笔记整理成要点', '有哪些需要继续确认的问题？'] : ['一起规划一次京都旅行', '怎样整理会议记录更清晰？']).map((suggestion) => <button key={suggestion} onClick={() => changeInput(suggestion)}>{suggestion}<ChevronRight size={14} /></button>)}</div>{context && <button className="text-button" onClick={() => newConversation(true)}>不参考笔记，直接聊聊</button>}</div> : <>{detail.hasEarlierMessages && <button className="text-button" disabled={busy || posting || running} onClick={() => void action(async () => {}, true)}>载入较早消息及操作</button>}{detail.messages.map((message) => <article key={message.id} className={`conversation-message ${message.role}`} aria-label={message.role === 'user' ? '你的消息' : '助手回复'}>
           <div className="message-meta"><strong>{message.role === 'user' ? '你' : 'AI 助手'}</strong><time dateTime={message.createdAt}>{time(message.createdAt)}</time></div>
-          {message.content && <div className="message-text">{message.content}</div>}
+          {message.content && <div className="message-text">{message.role === 'assistant' ? <SafeMarkdown>{message.content}</SafeMarkdown> : message.content}</div>}
           {message.status === 'running' && <div className="conversation-running" role="status"><Loader2 size={15} className="spin" /><span>正在回复，可以切换对话后再回来。</span></div>}
           {(message.status === 'waiting_approval' || message.status === 'waiting_input') && <div className="conversation-running" role="status"><Clock3 size={15} /><span>{message.status === 'waiting_approval' ? '等待你确认操作，请在审批卡中选择；尚未执行待确认操作。' : '等待你补充信息，请在澄清卡中回答后继续。'}</span></div>}
           {message.status === 'failed' && <div className="message-failure"><p>{message.error || '回复未完成，你的消息仍保留。'}</p>{last?.id === message.id && <button className="text-button" disabled={waiting || busy || posting} onClick={() => void retry(message)}><RefreshCw size={13} />重试回复</button>}<WorkspaceReceipts requestId={message.requestId} onOpenNote={id => action(() => onOpenNote(id))} disabled={busy} /></div>}
           {message.id === approvalMessage?.id && <AgentApprovals key={message.requestId} requestId={message.requestId} onChanged={onRunChanged} />}
-          {message.role === 'assistant' && message.businessResults?.map((result, index) => <WorkspaceResults key={`${message.id}:${index}`} data={result.data} disabled={busy} onOpenNote={id => action(() => onOpenNote(id))} />)}
+          {message.role === 'assistant' && <><AgentStreamReply view={streamViews[message.requestId]} parentStatus={message.status}/><ConversationWorkerCards key={`${message.id}:${streamViews[message.requestId]?.generation??0}`} workers={message.workers ?? []} parentStatus={message.status} stream={streamViews[message.requestId]}/></>}
+          {message.role === 'assistant' && <ScheduleVerificationCard verification={message.verification}/>}
+          {message.role === 'assistant' && message.businessResults?.filter(result=>!['verify_schedule','schedule_verification'].includes(result.tool)).map((result, index) => <WorkspaceResults key={`${message.id}:${index}`} data={result.data} disabled={busy} onOpenNote={id => action(() => onOpenNote(id))} />)}
           {message.role === 'assistant' && message.status === 'completed' && message.memorySuggestion && <MemorySuggestionCard suggestion={message.memorySuggestion} onManage={() => setExtraView('memory')} />}
           {message.noteChange && <section className="proposal conversation-proposal" aria-label="笔记追加记录"><span className="tag">{message.noteChange.kind === 'undo' ? '撤回已保存' : message.noteChange.undoneBy ? '已撤回' : '已追加到笔记'}</span><p>{message.noteChange.summary}</p>{message.noteChange.kind === 'append' && !message.noteChange.undoneBy && <><p>可撤回这次追加，保留其后补充的内容。原文或追加段已编辑时会停止撤回，不覆盖你的修改。</p><button className="text-button" disabled={busy || posting || running} onClick={() => void action(async () => { await beforeSend(message.noteChange!.noteId); await request(conversationView(`/api/conversations/${detail.conversation.id}/messages/${message.id}/undo`, fullTranscript.current), { method: 'POST' }); })}><RefreshCw size={13} />撤回本次追加</button></>}</section>}
           {message.proposal && <ProposalCard proposal={message.proposal} active={active} contextId={context?.id ?? null} busy={busy} onAccept={() => action(() => onAccept(message.proposal!))} onReject={() => action(async () => { await request(`/api/proposals/${message.proposal!.id}/reject`, { method: 'POST' }); })} />}
@@ -320,7 +381,7 @@ export function Assistant({ active, blocked, onClose, beforeSend, onNoteChange, 
     </>}
     {error && <div className="conversation-error" role="alert"><span>{error}</span><div>{current.current && <button className="text-button" onClick={() => { const id = current.current!; void refresh(id).then(() => setError('')).catch((reason: unknown) => setError(errorMessage(reason))); }}>刷新对话</button>}{pendingBackground.current && <button className="text-button" disabled={posting} onClick={() => void queueBackground(pendingBackground.current!)}>重试后台受理</button>}{current.current && pending.current.has(current.current) && <button className="text-button" disabled={posting} onClick={() => { const id = current.current!; void transmit(id, pending.current.get(id)!); }}>重试发送</button>}</div></div>}
     {!historyOpen && !extraView && <TurnResources selected={contextNotes} onSelected={setContextNotes} skillId={skillId} onSkill={setSkillId} packageId={skillPackageId} onPackage={setSkillPackageId} autoSkill={autoSkill} onAutoSkill={setAutoSkill} materialScope={materialScope} onMaterialScope={setMaterialScope} allowWrites={allowWorkspaceWrites} onAllowWrites={setAllowWorkspaceWrites} disabled={waiting || busy || posting || (running && !backgroundMode) || loading || unavailable} onManage={() => setExtraView('skills')} refreshKey={skillRefresh} />}
-    {!historyOpen && !extraView && <form className="assistant-compose" onSubmit={(event) => void send(event)}><label className="task-compose-mode"><input type="checkbox" checked={backgroundMode} disabled={waiting || busy || posting || loading || unavailable} onChange={event => setBackgroundMode(event.target.checked)} /><span>后台执行{backgroundMode && running ? ' · 追加要求将独立排队，不插入当前回合' : ' · 受理后可离开页面'}</span></label><label className="sr-only" htmlFor="assistant-message">发送给 AI 助手</label><textarea id="assistant-message" rows={3} maxLength={8000} placeholder={waiting ? '请先处理上方确认或补充信息，可先写下下一条想法…' : running ? '可以先写下下一条想法…' : '说说你的想法，或希望怎样调整笔记…'} value={input} onChange={(event) => changeInput(event.target.value)} onKeyDown={(event) => { if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing && !window.matchMedia('(pointer: coarse)').matches) { event.preventDefault(); void send(event); } }} /><div><span>{context ? '自动追加到关联笔记 · 可要求撤回' : '可检索个人资料 · 默认不修改'} · 对话自动保存</span><button className="send-button" type="submit" aria-label="发送消息" disabled={!input.trim() || (materialScope === 'selected' && contextNotes.length === 0) || waiting || (running && !backgroundMode) || posting || busy || loading || unavailable}>{posting ? <Loader2 size={16} className="spin" /> : <ArrowUp size={18} />}</button></div><p>未启用模型时会明确提示，不会伪造回复。</p></form>}
+    {!historyOpen && !extraView && <form className="assistant-compose" onSubmit={(event) => void send(event)}><label className="task-compose-mode"><input type="checkbox" checked={streamMode} onChange={event=>setStreamMode(event.target.checked)}/><span>流式回显</span></label><label className="task-compose-mode"><input type="checkbox" checked={backgroundMode} disabled={waiting || busy || posting || loading || unavailable} onChange={event => setBackgroundMode(event.target.checked)} /><span>后台执行{backgroundMode && running ? ' · 追加要求将独立排队，不插入当前回合' : ' · 受理后可离开页面'}</span></label><label className="sr-only" htmlFor="assistant-message">发送给 AI 助手</label><textarea id="assistant-message" rows={3} maxLength={8000} placeholder={waiting ? '请先处理上方确认或补充信息，可先写下下一条想法…' : running ? '可以先写下下一条想法…' : '说说你的想法，或希望怎样调整笔记…'} value={input} onChange={(event) => changeInput(event.target.value)} onKeyDown={(event) => { if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing && !window.matchMedia('(pointer: coarse)').matches) { event.preventDefault(); void send(event); } }} /><div><span>{context ? '自动追加到关联笔记 · 可要求撤回' : '可检索个人资料 · 默认不修改'} · 对话自动保存</span><button className="send-button" type="submit" aria-label="发送消息" disabled={!input.trim() || (materialScope === 'selected' && contextNotes.length === 0) || waiting || (running && !backgroundMode) || posting || busy || loading || unavailable}>{posting ? <Loader2 size={16} className="spin" /> : <ArrowUp size={18} />}</button></div><p>未启用模型时会明确提示，不会伪造回复。</p></form>}
   </aside>;
 }
 

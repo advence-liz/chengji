@@ -61,7 +61,12 @@ it('reconstructs an actual clean checkpoint once with owner fencing and rejects 
     await pool.query("UPDATE agent_runs SET lease_expires_at=now()-interval '1 second' WHERE id=$1",[run.id]);
     await pool.query("UPDATE agent_messages SET lease_expires_at=now()-interval '1 second' WHERE request_id=$1 AND role='assistant'",[task.requestId]);
     expect(await transaction(pool,async client=>{const row=(await client.query('SELECT * FROM background_tasks WHERE id=$1 FOR UPDATE',[task.id])).rows[0];await client.query('SAVEPOINT receipt_guard');await client.query('DELETE FROM agent_workspace_receipts WHERE request_id=$1',[task.requestId]);const decision=await recoverInterruptedTask(client,row);await client.query('ROLLBACK TO SAVEPOINT receipt_guard');return decision;})).toBe('unsupported');
+    const workers = [{ workerId: randomUUID(), status: 'completed', startedAt: new Date().toISOString(), summary: 'keep success' }, { workerId: randomUUID(), status: 'running', startedAt: new Date().toISOString() }];
+    await pool.query("UPDATE agent_messages SET workers=$2 WHERE request_id=$1 AND role='assistant'", [task.requestId, JSON.stringify(workers)]);
     expect(await decide()).toBe('recovered');expect(await decide()).toBe('unsupported');
+    const recoveredWorkers = (await pool.query("SELECT workers FROM agent_messages WHERE request_id=$1 AND role='assistant'", [task.requestId])).rows[0].workers;
+    expect(recoveredWorkers[0]).toEqual(workers[0]);
+    expect(recoveredWorkers[1]).toMatchObject({ status: 'failed', errorCode: 'TURN_LEASE_LOST', finishedAt: expect.any(String) });
     const saved=(await pool.query('SELECT * FROM agent_runs WHERE id=$1',[run.id])).rows[0];expect(saved.status).toBe('queued');expect(saved.automatic_recoveries).toBe(1);expect(saved.owner_token).toBeNull();expect(Number(saved.consumed_ms)).toBeGreaterThan(0);expect(saved.budget_ms).toBe(run.budget_ms);
     release();await expect.poll(async()=> (await pool.query('SELECT status FROM background_tasks WHERE id=$1',[task.id])).rows[0].status).toBe('completed');
     expect((await pool.query("SELECT id FROM notes WHERE title='Recovery receipt'")).rowCount).toBe(1);expect((await pool.query('SELECT id FROM agent_messages WHERE request_id=$1',[task.requestId])).rowCount).toBe(2);

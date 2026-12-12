@@ -6,7 +6,7 @@ import type { WorkspaceOperation } from '../../../packages/agent/src/workspace-t
 import { replaceLibraryText } from './library.ts';
 import { mapNote, type NotesStore } from './store.ts';
 
-type Mutation = Exclude<WorkspaceOperation, { kind: 'list_notes' | 'read_note' | 'list_folders' | 'list_files' | 'read_file' | 'read_note_structure' | 'semantic_search' }>;
+type Mutation = Exclude<WorkspaceOperation, { kind: 'list_notes' | 'read_note' | 'list_folders' | 'list_files' | 'read_file' | 'read_note_structure' | 'semantic_search' | 'verify_schedule' }>;
 async function ownedFolder(client: PoolClient, userId: string, id?: string | null) {
   if (id && !(await client.query('SELECT id FROM folders WHERE id=$1 AND user_id=$2 FOR SHARE', [id, userId])).rowCount) throw new DomainError('NOT_FOUND', '文件夹不存在', 404);
 }

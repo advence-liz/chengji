@@ -1,0 +1,16 @@
+.safe-markdown{min-width:0;max-width:100%;white-space:normal;overflow-wrap:anywhere;line-height:1.8;color:var(--ink)}
+.safe-markdown>:first-child{margin-top:0}.safe-markdown>:last-child{margin-bottom:0}
+.safe-markdown p,.safe-markdown ul,.safe-markdown ol,.safe-markdown blockquote,.safe-markdown pre,.safe-markdown .markdown-table-scroll{margin:0 0 .8em}
+.safe-markdown h1,.safe-markdown h2,.safe-markdown h3,.safe-markdown h4,.safe-markdown h5,.safe-markdown h6{font-weight:650;line-height:1.45;margin:1em 0 .45em}
+.safe-markdown h1{font-size:1.4em}.safe-markdown h2{font-size:1.25em}.safe-markdown h3{font-size:1.12em}.safe-markdown h4,.safe-markdown h5,.safe-markdown h6{font-size:1em}
+.safe-markdown ul,.safe-markdown ol{padding-left:1.6em}.safe-markdown li>p{margin-bottom:.3em}
+.safe-markdown blockquote{border-left:3px solid var(--line);padding-left:1em;color:var(--muted)}
+.safe-markdown a{color:var(--accent);text-decoration:underline;text-underline-offset:2px}
+.safe-markdown code{font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:.92em;background:var(--hover);border-radius:4px;padding:.1em .3em;white-space:pre-wrap;overflow-wrap:anywhere}
+.safe-markdown pre{max-width:100%;background:var(--hover);border:1px solid var(--line);border-radius:7px;padding:.7em;white-space:pre-wrap;overflow-wrap:anywhere}.safe-markdown pre code{padding:0;background:none}
+.safe-markdown .markdown-table-scroll{max-width:100%;min-width:0;overflow-x:auto;overscroll-behavior-x:contain;border:1px solid var(--line);border-radius:6px}
+.safe-markdown table{border-collapse:collapse;width:max-content;min-width:100%;font-size:.95em}
+.safe-markdown th,.safe-markdown td{padding:.45em .65em;border-bottom:1px solid var(--line);border-right:1px solid var(--line);white-space:nowrap;text-align:left}
+.safe-markdown th{font-weight:600;background:var(--hover)}.safe-markdown tr:last-child td{border-bottom:0}.safe-markdown th:last-child,.safe-markdown td:last-child{border-right:0}
+.safe-markdown hr{border:0;border-top:1px solid var(--line);margin:1em 0}
+.safe-markdown input[type=checkbox]{accent-color:var(--accent)}

@@ -4,6 +4,7 @@ import { agentToolRegistry, agentPromptDefinitions } from '../../../packages/age
 import { noteRoutes } from './note-routes.ts';
 import { registerFileOrganization } from './file-organization.ts';
 import { migrateWorkspace, registerWorkspaceRoutes, type WorkspaceSemanticSearch } from './workspace-service.ts';
+import { migrateAgentStreams } from './agent-stream-store.ts';
 import { migrateAgentRuns } from './agent-runs.ts';
 import { migrateAgentCheckpoints } from './agent-checkpoints.ts';
 import { migrateSelectionProposals } from './selection-proposals.ts';
@@ -90,6 +91,7 @@ async function migrateAppSchema(pool: Pool) {
   await migrateBackgroundTasks(pool);
   await migrateGeneratedFiles(pool);
   await migrateAgentRuns(pool);
+  await migrateAgentStreams(pool);
   await migrateAgentCheckpoints(pool);
   await migrateSelectionProposals(pool);
 }

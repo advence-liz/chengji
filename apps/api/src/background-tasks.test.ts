@@ -12,6 +12,8 @@ import { migrateBackgroundTasks, registerBackgroundTasks } from './background-ta
 
 type Input = { id: string; conversationId: string; requestId: string; content: string; noteId: string | null; create: boolean; contextNoteIds?: string[]; skillId?: string | null; allowWorkspaceWrites?: boolean };
 type Execution = Input & { retry: boolean };
+type WorkerReport = { kind: 'worker'; text: string; worker: { workerId: string; status: 'running' | 'completed' | 'failed' | 'cancelled'; startedAt: string; finishedAt?: string; summary?: string; errorCode?: string } };
+type Report = (event: WorkerReport) => Promise<void>;
 type Task = { id: string; status: string; attempt: number; progress: number; result: unknown; error: string | null; cancelRequested: boolean; input: Input };
 const databaseUrl = process.env.AI_NOTES_TEST_DATABASE_URL ?? 'postgres://postgres@127.0.0.1:55439/ainotes';
 const databaseName = `background_tasks_${randomUUID().replaceAll('-', '')}`;
@@ -24,7 +26,7 @@ const taskControls=new WeakMap<FastifyInstance,ReturnType<typeof registerBackgro
 const extraPools: Pool[] = [];
 const headers = { authorization: 'test-identity-alice' };
 const input = (overrides: Partial<Input> = {}): Input => ({ id: randomUUID(), conversationId: randomUUID(), requestId: randomUUID(), content: '整理资料', noteId: null, create: true, ...overrides });
-async function server(execute: (userId: string, value: Execution, signal: AbortSignal) => Promise<unknown>, databasePool = pool) {
+async function server(execute: (userId: string, value: Execution, signal: AbortSignal, reportEvent?: Report) => Promise<unknown>, databasePool = pool) {
   const app = Fastify();
   app.setErrorHandler((error, _request, reply) => {
     if (error instanceof DomainError) return reply.code(error.status).send({ code: error.code, error: error.message });
@@ -74,6 +76,127 @@ afterAll(async () => {
 });
 
 describe('durable personal background tasks with real PostgreSQL and delegated synthetic identities', () => {
+  it('persists owner-scoped worker snapshots and idempotent terminal events without changing parent outcomes', async () => {
+    let finish!: () => void;
+    const worker = { workerId: randomUUID(), status: 'running' as const, startedAt: new Date().toISOString() };
+    const done = { ...worker, status: 'completed' as const, finishedAt: new Date().toISOString(), summary: '私有研究摘要' };
+    let report!: Report;
+    const app = await server(async (_user, _value, _signal, callback) => { report = callback!; await new Promise<void>(resolve => { finish = resolve; }); return { master: true }; });
+    const value = input(); await enqueue(app,value);
+    await expect.poll(() => typeof report).toBe('function');
+    await Promise.all([report({kind:'worker',text:'开始研究',worker}),report({kind:'worker',text:'开始研究',worker})]);
+    await report({kind:'worker',text:'研究完成',worker:done});
+    await report({kind:'worker',text:'研究完成',worker:done});
+    await expect(report({kind:'worker',text:'迟到开始',worker})).rejects.toThrow();
+    const task = await getTask(app,value.id) as Task & { workers: unknown[] };
+    expect(task.workers).toEqual([{...done,requestId:value.requestId}]);
+    expect(task.status).toBe('running'); expect(task.progress).toBe(0.1); expect(task.result).toBeNull();
+    const events = (await app.inject({url:`/api/tasks/${value.id}/events`,headers})).json().items;
+    expect(events.filter((event: {kind:string})=>event.kind==='worker')).toHaveLength(2);
+    expect(events.find((event: {kind:string;worker:unknown})=>event.kind==='worker').worker).toEqual(worker);
+    expect((await app.inject({url:`/api/tasks/${value.id}`,headers:{authorization:'test-identity-bob'}})).statusCode).toBe(404);
+    finish(); await expect.poll(async()=> (await getTask(app,value.id)).status).toBe('completed');
+  });
+  it('bounds workers per request and updates their snapshot even when the archive is full', async () => {
+    let finish!:()=>void; let report!:Report;
+    const app=await server(async(_u,_v,_s,callback)=>{report=callback!;await new Promise<void>(resolve=>{finish=resolve;});return {};});
+    const value=input();await enqueue(app,value);await expect.poll(()=>typeof report).toBe('function');
+    const workers=Array.from({length:5},()=>({workerId:randomUUID(),status:'running' as const,startedAt:new Date().toISOString()}));
+    for(const worker of workers.slice(0,4))await report({kind:'worker',text:'开始',worker});
+    await expect(report({kind:'worker',text:'第五个',worker:workers[4]!})).rejects.toThrow();
+    await pool.query("INSERT INTO background_task_events(task_id,kind,text) SELECT $1,'tool','archived' FROM generate_series(1,1000)",[value.id]);
+    const done={...workers[0]!,status:'completed' as const,finishedAt:new Date().toISOString(),summary:'满档仍更新'};
+    await report({kind:'worker',text:'完成',worker:done});
+    expect((await getTask(app,value.id) as Task & {workers:unknown[]}).workers).toContainEqual({...done,requestId:value.requestId});
+    finish();await expect.poll(async()=> (await getTask(app,value.id)).status).toBe('completed');
+    const snapshot=(await getTask(app,value.id) as Task & {workers:{status:string}[]}).workers;
+    expect(snapshot.filter(worker=>worker.status==='running')).toHaveLength(0);
+  });
+  it('finalizes unfinished workers on executor failure but preserves approval pauses',async()=>{
+    for(const code of ['AGENT_WAITING_APPROVAL','WORK_FAILED']){
+      const worker={workerId:randomUUID(),status:'running' as const,startedAt:new Date().toISOString()};
+      const app=await server(async(_u,_v,_s,report)=>{await report!({kind:'worker',text:'开始',worker});throw new DomainError(code,'Stopped',409);});
+      const value=input();await enqueue(app,value);
+      await expect.poll(async()=> (await getTask(app,value.id)).status).toBe(code==='AGENT_WAITING_APPROVAL'?'waiting_approval':'failed');
+      expect((await getTask(app,value.id) as Task & {workers:{status:string}[]}).workers[0]?.status).toBe(code==='AGENT_WAITING_APPROVAL'?'running':'failed');
+      await app.close();
+    }
+  });
+  it('validates worker identity, private-summary bounds and safe codes before writing snapshots or events',async()=>{
+    let finish!:()=>void;let report!:Report;
+    const app=await server(async(_u,_v,_s,callback)=>{report=callback!;await new Promise<void>(resolve=>{finish=resolve;});return {};});
+    const value=input();await enqueue(app,value);await expect.poll(()=>typeof report).toBe('function');
+    const worker={workerId:randomUUID(),status:'running',startedAt:new Date().toISOString()};
+    for(const invalid of [{...worker,workerId:'bad'},{...worker,summary:'x'.repeat(2001)},{...worker,errorCode:'private error body'},{...worker,requestId:randomUUID()},{...worker,owner:'bob'},{...worker,startedAt:'yesterday'}]){
+      await expect(report({kind:'worker',text:'非法回调',worker:invalid} as WorkerReport)).rejects.toThrow();
+    }
+    expect((await getTask(app,value.id) as Task & {workers:unknown[]}).workers).toEqual([]);
+    const events=(await app.inject({url:`/api/tasks/${value.id}/events`,headers})).json().items;
+    expect(events.some((event:{kind:string})=>event.kind==='worker')).toBe(false);
+    finish();
+  });
+  it('rejects stale owner and expired-lease worker callbacks and finalizes an expired snapshot',async()=>{
+    let finish!:()=>void;let report!:Report;
+    const app=await server(async(_u,_v,_s,callback)=>{report=callback!;await new Promise<void>(resolve=>{finish=resolve;});return {};});
+    const value=input();await enqueue(app,value);await expect.poll(()=>typeof report).toBe('function');
+    const worker={workerId:randomUUID(),status:'running' as const,startedAt:new Date().toISOString()};
+    await report({kind:'worker',text:'开始',worker});
+    const original=(await pool.query('SELECT owner_token FROM background_tasks WHERE id=$1',[value.id])).rows[0].owner_token;
+    await pool.query('UPDATE background_tasks SET owner_token=$2 WHERE id=$1',[value.id,randomUUID()]);
+    const done={...worker,status:'completed' as const,finishedAt:new Date().toISOString(),summary:'stale result'};
+    await expect(report({kind:'worker',text:'完成',worker:done})).rejects.toThrow('中断');
+    await pool.query("UPDATE background_tasks SET owner_token=$2,lease_expires_at=now()-interval '1 second' WHERE id=$1",[value.id,original]);
+    await expect(report({kind:'worker',text:'完成',worker:done})).rejects.toThrow('中断');
+    const independent=await server(async()=>({shouldNotRun:true}));
+    await expect.poll(async()=> (await getTask(independent,value.id)).status,{timeout:5000}).toBe('failed');
+    const task=await getTask(independent,value.id) as Task & {workers:{status:string;summary?:string}[]};
+    expect(task.workers[0]?.status).toBe('failed');expect(task.workers[0]?.summary).toBeUndefined();
+    finish();
+  });
+  it('keeps remote cancellation pending until execution is fenced and rejects late worker completion',async()=>{
+    let finish!:()=>void;let report!:Report;
+    const app=await server(async(_u,_v,_s,callback)=>{report=callback!;await new Promise<void>(resolve=>{finish=resolve;});return {};});
+    const value=input();await enqueue(app,value);await expect.poll(()=>typeof report).toBe('function');
+    const worker={workerId:randomUUID(),status:'running' as const,startedAt:new Date().toISOString()};
+    await report({kind:'worker',text:'开始',worker});
+    const remote=await server(async()=>({}));
+    const pending=(await remote.inject({method:'POST',url:`/api/tasks/${value.id}/cancel`,headers})).json();
+    expect(pending.status).toBe('running');expect(pending.workers[0].status).toBe('running');expect(pending.cancelRequested).toBe(true);
+    await expect(report({kind:'worker',text:'迟到完成',worker:{...worker,status:'completed',finishedAt:new Date().toISOString()}})).rejects.toThrow();
+    finish();await expect.poll(async()=> (await getTask(app,value.id)).status).toBe('cancelled');
+    expect((await getTask(app,value.id) as Task & {workers:{status:string}[]}).workers[0]?.status).toBe('cancelled');
+  });
+  it('separates worker identity and quotas by owner-derived original and followup requests',async()=>{
+    const workerId=randomUUID();let finish!:()=>void;
+    const app=await server(async(_u,value,_s,report)=>{
+      const worker={workerId,status:'running' as const,startedAt:new Date().toISOString()};
+      await report!({kind:'worker',text:'开始',worker});
+      if(value.content==='整理资料')await new Promise<void>(resolve=>{finish=resolve;});
+      await report!({kind:'worker',text:'完成',worker:{...worker,status:'completed',finishedAt:new Date().toISOString(),summary:value.content}});
+      return {};
+    });
+    const value=input();await enqueue(app,value);await expect.poll(()=>typeof finish).toBe('function');
+    const followupId=randomUUID();
+    expect((await app.inject({method:'POST',url:`/api/tasks/${value.id}/followups`,headers,payload:{id:followupId,content:'追加研究'}})).statusCode).toBe(202);
+    finish();await expect.poll(async()=> (await getTask(app,value.id)).status,{timeout:5000}).toBe('completed');
+    const workers=(await getTask(app,value.id) as Task & {workers:{workerId:string;requestId:string;summary:string}[]}).workers;
+    expect(workers).toHaveLength(2);
+    expect(workers.map(worker=>[worker.workerId,worker.requestId,worker.summary])).toEqual([[workerId,value.requestId,'整理资料'],[workerId,followupId,'追加研究']]);
+  });
+  it('migrates worker storage idempotently without losing existing snapshots or event data',async()=>{
+    await migrateBackgroundTasks(pool);await migrateBackgroundTasks(pool);
+    const app=await server(async()=>({}));const value=input();await enqueue(app,value);
+    await expect.poll(async()=> (await getTask(app,value.id)).status).toBe('completed');
+    expect((await getTask(app,value.id) as Task & {workers:unknown[]}).workers).toEqual([]);
+    const worker={workerId:randomUUID(),status:'completed',startedAt:new Date().toISOString(),summary:'migration private data'};
+    await pool.query('UPDATE background_tasks SET workers=$2 WHERE id=$1',[value.id,JSON.stringify([{...worker,requestId:value.requestId}])]);
+    await pool.query("INSERT INTO background_task_events(task_id,kind,text,worker) VALUES($1,'worker','保留摘要',$2)",[value.id,JSON.stringify(worker)]);
+    await migrateBackgroundTasks(pool);await migrateBackgroundTasks(pool);
+    expect((await getTask(app,value.id) as Task & {workers:unknown[]}).workers).toEqual([{...worker,requestId:value.requestId}]);
+    expect((await app.inject({url:`/api/tasks/${value.id}/events`,headers})).json().items.at(-1).worker).toEqual(worker);
+    const columns=await pool.query("SELECT table_name,column_name,data_type FROM information_schema.columns WHERE (table_name='background_tasks' AND column_name='workers') OR (table_name='background_task_events' AND column_name='worker') ORDER BY table_name");
+    expect(columns.rows).toEqual([{table_name:'background_task_events',column_name:'worker',data_type:'jsonb'},{table_name:'background_tasks',column_name:'workers',data_type:'jsonb'}]);
+  });
   it.each([['AGENT_WAITING_APPROVAL','waiting_approval'],['AGENT_WAITING_INPUT','waiting_input']])('releases the worker without treating %s as completion or failure', async (code,status) => {
     const execute=vi.fn(async()=>{throw new DomainError(code,'Waiting for user',409);});
     const app=await server(execute); const value=input(); await enqueue(app,value);
@@ -462,12 +585,18 @@ it('runs the same queue contract against single-connection PGlite without borrow
     await migrateNotes(embedded);
     await migrateConversationMemory(embedded);
     await migrateBackgroundTasks(embedded);
-    const execute = vi.fn(async () => ({ portable: true }));
+    const worker={workerId:randomUUID(),status:'running' as const,startedAt:new Date().toISOString()};
+    const execute = vi.fn(async (_user:string,_input:Execution,_signal:AbortSignal,report?:Report) => {
+      await report!({kind:'worker',text:'embedded start',worker});
+      await report!({kind:'worker',text:'embedded done',worker:{...worker,status:'completed',summary:'portable worker'}});
+      return { portable: true };
+    });
     app = await server(execute, embedded);
     const value = input();
     await enqueue(app, value);
     await expect.poll(async () => (await getTask(app!, value.id)).status).toBe('completed');
     expect(execute).toHaveBeenCalledTimes(1);
+    expect((await getTask(app,value.id) as Task & {workers:unknown[]}).workers).toEqual([{...worker,status:'completed',summary:'portable worker',requestId:value.requestId}]);
   } finally {
     await app?.close();
     await embedded.end();

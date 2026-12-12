@@ -1,7 +1,16 @@
 import { expect, it } from 'vitest';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { shouldPollTasks, taskIsActive, taskStatusLabel, TaskPlanDetails } from './background-tasks';
+import { shouldPollTasks, taskIsActive, taskStatusLabel, TaskPlanDetails, TaskWorkerDetails } from './background-tasks';
+
+it('shows private Worker summaries scoped to original and followup requests without implying saved notes',()=>{
+  const html=renderToStaticMarkup(createElement(TaskWorkerDetails,{requestId:'original',activeRequestId:'followup',workers:[
+    {workerId:'worker-a',requestId:'original',status:'completed',startedAt:'2026-12-12T00:00:00.000Z',finishedAt:'2026-12-12T00:00:01.000Z',summary:'私有结果'},
+    {workerId:'worker-b',requestId:'followup',status:'running',startedAt:'2026-12-12T00:00:02.000Z'},
+  ]}));
+  expect(html).toContain('Worker 执行');expect(html).toContain('私有结果');expect(html).toContain('原始请求');expect(html).toContain('当前追加要求');
+  expect(html).toContain('Worker 已完成');expect(html).toContain('正在执行');expect(html).toContain('不代表资料已保存');expect(html).not.toContain('<progress');
+});
 
 it('shows ordered Agent-reported steps without fabricating percentages or successful operation receipts',()=>{
   const html=renderToStaticMarkup(createElement(TaskPlanDetails,{plan:{id:'plan',title:'核对来源',steps:[{id:'read',title:'读取资料',status:'completed'},{id:'answer',title:'给出结论',status:'in_progress'}]}}));

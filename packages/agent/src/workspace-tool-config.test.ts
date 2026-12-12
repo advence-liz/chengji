@@ -1,11 +1,25 @@
-import { expect,it } from 'vitest';
+import { expect,it,vi } from 'vitest';
 import { createWorkspaceTools } from './workspace-tools.ts';
 import { tool } from '@langchain/core/tools';
 import { z } from 'zod';
 import { fakeModel } from '@langchain/core/testing';
 import { AIMessage } from '@langchain/core/messages';
 import { MemorySaver } from '@langchain/langgraph';
-import { generateConversationReply, authorizedAgentTools } from './index.ts';
+import { generateConversationReply, authorizedAgentTools, agentPromptCatalog } from './index.ts';
+
+it.each([false, true])('omits globally disabled delegation from the actual model (durable=%s)', async durable => {
+  const model = fakeModel().respond(new AIMessage('Done')); const bind = vi.spyOn(model, 'bindTools');
+  await generateConversationReply({ model, note: null, history: [], instruction: 'Answer', disabledTools: ['delegate_task'], ...(durable ? { durable: { checkpointer: new MemorySaver(), threadId: 'disabled-delegation' } } : {}) });
+  expect(bind.mock.calls.flatMap(([tools]) => tools.map(entry => entry.name))).not.toContain('delegate_task');
+});
+
+it('uses the current protected Worker policy when a persisted snapshot predates Worker prompts', async () => {
+  const templates = { ...agentPromptCatalog.snapshot().templates }; delete templates.worker;
+  const model = fakeModel().respondWithTools([{ name: 'delegate_task', args: { task: 'Analyze explicit context', context: 'facts' } }]).respond(new AIMessage('Worker facts')).respond(new AIMessage('Summary'));
+  const result = await generateConversationReply({ model, note: null, history: [], instruction: 'Answer', promptSnapshot: { version: 3, templates } });
+  expect(result.content).toBe('Summary');
+  expect(JSON.stringify(model.calls[1].messages)).toContain('read-only research Worker');
+});
 
 it('rejects an SDK-style ephemeral read_file path contract masquerading as private workspace source IDs',()=>{
  const ephemeral=tool(()=> 'not reached',{name:'read_file',description:'Read ephemeral file by path',schema:z.object({path:z.string()}).strict()});

@@ -3,10 +3,11 @@ import { isAIMessage, type AIMessage } from '@langchain/core/messages';
 import { isGraphBubbleUp } from '@langchain/langgraph';
 import { createMiddleware } from 'langchain';
 import { DomainError } from '../../core/src/index.ts';
+import type { AgentStreamEvent } from '../../core/src/agent-stream.ts';
 
 /** Local-only allowlisted diagnostics. Never forwards arguments, prompts, outputs or errors. */
-export type AgentDiagnostic = { stage: 'model' | 'tool'; durationMs: number; errorCode: string | null; toolName?: string; toolCallId?: string; inputTokens?: number | null; outputTokens?: number | null; model?: string; modelSource?:'configured'|'unknown'; observedModel?:string|null; availableTools?:string[]; configVersion?: number };
-export type RuntimeObservation = { onDiagnostic?: (event: AgentDiagnostic) => Promise<void>; effectiveModel?: string; configVersion?: number };
+export type AgentDiagnostic = { agentRole?: 'master' | 'worker'; workerId?: string; stage: 'model' | 'tool'; durationMs: number; errorCode: string | null; toolName?: string; toolCallId?: string; inputTokens?: number | null; outputTokens?: number | null; model?: string; modelSource?:'configured'|'unknown'; observedModel?:string|null; availableTools?:string[]; configVersion?: number };
+export type RuntimeObservation = { onStreamEvent?: (event: AgentStreamEvent) => Promise<void>; agentRole?: 'master' | 'worker'; workerId?: string; onDiagnostic?: (event: AgentDiagnostic) => Promise<void>; effectiveModel?: string; configVersion?: number };
 const safeCode = (value: unknown) => typeof value === 'string' && /^[A-Z][A-Z0-9_]{0,79}$/.test(value) ? value : null;
 export function diagnosticError(error: unknown, stage: 'model' | 'tool'): string {
   if(isGraphBubbleUp(error)) return 'TOOL_SUSPENDED';
@@ -22,7 +23,9 @@ const tokens = (value: unknown) => typeof value === 'number' && Number.isSafeInt
 async function emit(options: RuntimeObservation, event: AgentDiagnostic) {
   const model = options.effectiveModel && /^[a-zA-Z0-9][a-zA-Z0-9._:/-]{0,119}$/.test(options.effectiveModel) ? options.effectiveModel : undefined;
   const configVersion = Number.isSafeInteger(options.configVersion) && options.configVersion! >= 0 ? options.configVersion : undefined;
-  try { await options.onDiagnostic?.({ ...event, ...(model ? { model } : {}), modelSource:model?'configured':'unknown', ...(configVersion !== undefined ? { configVersion } : {}) }); }
+  const agentRole = options.agentRole === 'master' || options.agentRole === 'worker' ? options.agentRole : undefined;
+  const workerId = agentRole === 'worker' && typeof options.workerId === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(options.workerId) ? options.workerId : undefined;
+  try { await options.onDiagnostic?.({ ...event, ...(agentRole ? { agentRole } : {}), ...(workerId ? { workerId } : {}), ...(model ? { model } : {}), modelSource:model?'configured':'unknown', ...(configVersion !== undefined ? { configVersion } : {}) }); }
   catch { /* Diagnostics cannot alter the business outcome. */ }
 }
 export async function observeModel<T>(options: RuntimeObservation, action: () => Promise<T>, availableTools:string[]=[]): Promise<T> {

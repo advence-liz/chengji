@@ -13,7 +13,8 @@ it('emits actual ordered plan and step snapshots only after the event sink accep
   await plan.invoke({ ...initial, steps: [{ ...initial.steps[0], status: 'in_progress' }, initial.steps[1]] });
   await plan.invoke({ ...initial, steps: [{ ...initial.steps[0], status: 'completed' }, { ...initial.steps[1], status: 'in_progress' }] });
   expect(events.map(event => event.kind)).toEqual(['plan', 'step', 'step']);
-  expect(events[2].plan?.steps.map(step => step.status)).toEqual(['completed', 'in_progress']);
+  const event = events[2];
+  expect(event.kind !== 'worker' && event.plan?.steps.map(step => step.status)).toEqual(['completed', 'in_progress']);
 });
 
 it('restores identity, ordering and terminal states on reopen and rejects out-of-order work', async () => {

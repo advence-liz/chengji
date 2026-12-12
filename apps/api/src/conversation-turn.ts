@@ -1,3 +1,6 @@
+import type { PoolClient } from 'pg';
+import { transaction } from './store.ts';
+import { AgentStreamStore, createStreamRecorder } from './agent-stream-store.ts';
 import type { RuntimeObservation } from '../../../packages/agent/src/runtime-diagnostics.ts';
 import type { TaskExecutionEvent, TaskPlan } from '../../../packages/core/src/tasks.ts';
 import { measureConversationStage } from './conversation-metrics.ts';
@@ -22,7 +25,7 @@ function failureMessage(reason: unknown) {
 type RuntimeSnapshot = { version: number; config: { provider: 'anthropic' | 'deepseek'; model: string; interactiveBudgetMs: number; backgroundBudgetMs: number; maxInputTokens: number; maxOutputTokens: number }; disabledTools: string[]; prompts: { version: number; templates: Record<string,string> } };
 type TurnOptions = { allowWorkspaceWrites: boolean; selectedSkill?: { name: string; instructions: string; requiresTools?: string[] }; contextNotes: Note[]; contextSources?: Record<string, unknown>[]; runtimeSnapshot?: RuntimeSnapshot };
 type ConversationTurnDependencies = {
-  store: Pick<ConversationStore, 'detail' | 'executionInput' | 'workingState' | 'complete' | 'fail'> & Partial<Pick<ConversationStore, 'pause' | 'renewClaim'>>;
+  store: Pick<ConversationStore, 'detail' | 'executionInput' | 'workingState' | 'complete' | 'fail'> & Partial<Pick<ConversationStore, 'pause' | 'renewClaim' | 'recordWorker'>>;
   memories: Pick<PersonalMemoryStore, 'search'>;
   modelFactory: (config?: { provider: 'anthropic' | 'deepseek'; model: string; maxOutputTokens?: number }) => Promise<BaseChatModel>;
   acquireAgentPermit: AcquireAgentPermit;
@@ -31,10 +34,11 @@ type ConversationTurnDependencies = {
   script?(userId: string, requestId: string, allowWrites: boolean, binding?: { id: string; token: string }): ScriptCapability;
   turnOptions?(userId: string, requestId: string): Promise<TurnOptions>;
   runs?: AgentRunStore;
+  streams?: AgentStreamStore;
 };
 type RunContext = { note: Note | null; working: ConversationWorkingState; undoable: { messageId: string; summary: string } | null; options?: TurnOptions };
 
-export function createConversationTurn({ store, memories, modelFactory, acquireAgentPermit, getNote, workspace, turnOptions, script, runs }: ConversationTurnDependencies) {
+export function createConversationTurn({ store, memories, modelFactory, acquireAgentPermit, getNote, workspace, turnOptions, script, runs, streams }: ConversationTurnDependencies) {
   return async function execute(userId: string, id: string, claim: ClaimedTurn | null, requestSignal?: AbortSignal, recent = false, executionOptions: RuntimeObservation & { budgetMs?: number; initialPlan?: TaskPlan; onEvent?: (event: TaskExecutionEvent) => Promise<void> } = {}) {
     if (!claim) return store.detail(userId, id, recent);
     let liveOptions: TurnOptions | undefined;
@@ -44,6 +48,13 @@ export function createConversationTurn({ store, memories, modelFactory, acquireA
     let heartbeat: ReturnType<typeof setTimeout> | undefined;
     let stopped = false;
     let execution: Awaited<ReturnType<AgentRunStore['begin']>> | undefined;
+    const recorder = createStreamRecorder(async event => streams?.append(userId,id,claim,event,execution ? {id:execution.run.id,token:execution.token} : undefined));
+    const scheduleRequest=/核验|校验|验证|冲突|重叠|verify|conflict|overlap/i.test(claim.content);
+    const finishRun=async(run:NonNullable<typeof execution>,result:Parameters<AgentRunStore['finish']>[3],client:PoolClient)=>{
+      const finished=await runs!.finish(userId,run.run.id,run.token,result,client);
+      await streams?.markTerminal(client,userId,id,claim,{id:run.run.id,token:run.token}).catch(()=>undefined);
+      return finished;
+    };
     const renew = async () => {
       if (stopped || signal.aborted) return;
       try {
@@ -62,6 +73,8 @@ export function createConversationTurn({ store, memories, modelFactory, acquireA
         execution = await runs.begin(userId, id, claim.requestId,budgetMs);
         signal = AbortSignal.any([signal,AbortSignal.timeout(execution.remainingBudgetMs)]);
       }
+      await streams?.accept(userId,id,claim).catch(() => undefined);
+      await recorder.emit({kind:'turn_started'});
       await renew();
       const release = await acquireAgentPermit(userId);
       try {
@@ -91,11 +104,15 @@ export function createConversationTurn({ store, memories, modelFactory, acquireA
           const reply = await generateConversationReply({ model, note, undoable, instruction: claim.content, history: working.recent, workingState: working, searchMemories: query => memories.search(userId, query), signal,
             ...options,
             ...(snapshot ? { maxInputTokens:snapshot.config.maxInputTokens,maxOutputTokens:snapshot.config.maxOutputTokens,disabledTools:snapshot.disabledTools,promptSnapshot:snapshot.prompts } : {}),
-            onEvent:executionOptions.onEvent,
+            onEvent: async event => {
+              if (event.kind === 'worker') { await store.recordWorker?.(userId, id, claim, event.worker, execution ? { id: execution.run.id, token: execution.token } : undefined); await recorder.emit({kind:'worker_state',worker:event.worker}); }
+              await executionOptions.onEvent?.(event);
+            },
             initialPlan:executionOptions.initialPlan,
             ...observation,
+            onStreamEvent: async event => { if('role' in event && event.role==='master' && (event.kind==='text_final' || scheduleRequest && event.kind==='text_delta')) return; await recorder.emit(event); await executionOptions.onStreamEvent?.(event); },
             budgetMs:execution?.remainingBudgetMs ?? budgetMs,
-            workspace: capability && { execute: async (...args) => {
+            workspace: capability && { revalidateSchedule: capability.revalidateSchedule && (async (...args) => { await fence(); return capability.revalidateSchedule!(...args); }), execute: async (...args) => {
               await fence();
               await executionOptions.onEvent?.({kind:'tool',text:`开始工具：${args[0].kind}`});
               try { const result=await capability.execute(...args); await executionOptions.onEvent?.({kind:'result',text:`工具完成：${args[0].kind}`}); return result; }
@@ -109,8 +126,9 @@ export function createConversationTurn({ store, memories, modelFactory, acquireA
           await fence();
           return { reply, state: applyWorkingUpdate(next, reply.workingUpdate) };
         });
+        await recorder.emit({kind:'text_final',role:'master',messageId:claim.assistantId,text:reply.content});
         const run = execution;
-        await measureConversationStage('commit', () => store.complete(userId, id, claim, reply, state, signal, run && runs ? client => runs.finish(userId, run.run.id, run.token, { status: 'completed' }, client) : undefined));
+        await measureConversationStage('commit', () => store.complete(userId, id, claim, reply, state, signal, run && runs ? client => finishRun(run, { status: 'completed' }, client) : undefined));
       } finally { await release(); }
     } catch (reason) {
       let failure = reason;
@@ -118,13 +136,20 @@ export function createConversationTurn({ store, memories, modelFactory, acquireA
         const run = execution;
         const suspension = reason.suspension;
         try {
-          await store.pause(userId, id, claim, suspension.status, client => runs.finish(userId, run.run.id, run.token, suspension, client), signal);
+          await store.pause(userId, id, claim, suspension.status, client => finishRun(run, suspension, client), signal);
           return store.detail(userId, id, recent);
         } catch (error) { failure = error; }
       }
-      if (execution && runs) await runs.finish(userId, execution.run.id, execution.token, { status: 'failed', error: failureMessage(failure) }).catch(() => undefined);
+      if (execution && runs) {const run=execution;await transaction(runs.pool,client=>finishRun(run,{status:'failed',error:failureMessage(failure)},client)).catch(()=>undefined);}
       await store.fail(userId, id, claim, failureMessage(failure));
-    } finally { stopped=true; if (heartbeat) clearTimeout(heartbeat); }
+    } finally {
+      stopped=true; if (heartbeat) clearTimeout(heartbeat);
+      await recorder.flush();
+      if(streams) try {
+        const terminal=await streams.terminalStatus(userId,id,claim);
+        if(terminal) await recorder.emit(terminal);
+      } catch { /* Stream recording is never a business failure. */ }
+    }
     return store.detail(userId, id, recent);
   };
 }

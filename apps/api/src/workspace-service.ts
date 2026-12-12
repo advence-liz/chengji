@@ -1,3 +1,4 @@
+import { verifySchedule, scheduleVerificationInputSchema, scheduleVerificationResultSchema, type ScheduleSourceRead } from '../../../packages/core/src/schedule-verification.ts';
 import { conversationToolNames } from '../../../packages/agent/src/index.ts';
 import { SkillPackageStore } from './skill-packages.ts';
 import type { RuntimeManagementStore } from './runtime-management.ts';
@@ -9,7 +10,7 @@ import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type { Pool } from 'pg';
 import { z } from 'zod';
 import { DomainError, documentToText, type Note } from '../../../packages/core/src/index.ts';
-import type { WorkspaceCapability, WorkspaceOperation } from '../../../packages/agent/src/workspace-tools.ts';
+import type { WorkspaceCapability, WorkspaceOperation, WorkspaceMetadata } from '../../../packages/agent/src/workspace-tools.ts';
 import { mapNote, NotesStore, transaction } from './store.ts';
 import { applyWorkspaceMutation } from './workspace-mutations.ts';
 import { readEditableSource } from './library.ts';
@@ -45,7 +46,18 @@ export function workspaceCapability(pool: Pool, userId: string, requestId: strin
   let writeIndex = 0;
   let writeQueue: Promise<unknown> = Promise.resolve();
   let replayConflict = false;
-  return { async execute(operation: WorkspaceOperation, signal: AbortSignal, metadata?: { toolCallId: string }) {
+  const capability: WorkspaceCapability = { async revalidateSchedule(value,signal,metadata) {
+    const result=scheduleVerificationResultSchema.parse(value);
+    for(const ref of result.sources) {
+      try {
+        const finish=metadata?.reserveRead?.(1);
+        const live = await capability.execute(ref.kind==='note'?{kind:'read_note',id:ref.id,offset:0,limit:1}:{kind:'read_file',id:ref.id,offset:0,limit:1,representation:'extracted'},signal) as ScheduleSourceRead;
+        finish?.(live.text.length);
+        if(live.source.revision!==ref.revision) return {...result,status:'unverified',issues:[...new Set([...result.issues,'REVISION_CONFLICT'])]};
+      } catch { signal.throwIfAborted(); return {...result,status:'unverified',issues:[...new Set([...result.issues,'SOURCE_UNAVAILABLE'])]}; }
+    }
+    return result;
+  }, async execute(operation: WorkspaceOperation, signal: AbortSignal, metadata?: WorkspaceMetadata) {
     signal.throwIfAborted();
     const savedOptions = await pool.query('SELECT options FROM agent_turn_options WHERE user_id=$1 AND request_id=$2', [userId, requestId]);
     const options = (savedOptions.rows[0]?.options ?? {}) as TurnOptions;
@@ -74,6 +86,15 @@ export function workspaceCapability(pool: Pool, userId: string, requestId: strin
     if (selected && operation.kind === 'create_note' && (!operation.folderId || !folders.includes(operation.folderId))) throw new DomainError('MATERIAL_SCOPE_DENIED', '请指定本轮授权目录作为创建目标', 403);
     if (selected && 'id' in operation && typeof operation.id === 'string' && !(await permitted(operation.kind.includes('file') ? 'file' : 'note', operation.id))) throw new DomainError('MATERIAL_SCOPE_DENIED', '资料不在本轮授权范围', 403);
     if (selected && 'folderId' in operation && operation.folderId !== undefined && !folders.includes(String(operation.folderId))) throw new DomainError('MATERIAL_SCOPE_DENIED', '目录不在本轮授权范围', 403);
+    if (operation.kind === 'verify_schedule') {
+      const input={sources:operation.sources,plan:operation.plan};
+      return verifySchedule(scheduleVerificationInputSchema.parse(input),async ref => {
+        const finish=metadata?.reserveRead?.(4000);
+        const loaded=await capability.execute(ref.kind==='note'?{kind:'read_note',id:ref.id,offset:0,limit:4000}:{kind:'read_file',id:ref.id,offset:0,limit:4000,representation:'extracted'},signal) as ScheduleSourceRead;
+        finish?.(loaded.text.length);
+        return loaded;
+      },signal);
+    }
     if (operation.kind === 'semantic_search') {
       if (!semanticSearch) throw new DomainError('SEMANTIC_MODEL_UNAVAILABLE', '本次运行未配置语义检索服务，未改用关键词检索', 503);
       const allowedSources = selected ? [...(options.contextNoteIds ?? []).map(id => ({ kind: 'note' as const, id })), ...(options.contextFileIds ?? []).map(id => ({ kind: 'file' as const, id })), ...(await pool.query(`SELECT 'note' AS kind,id FROM notes WHERE user_id=$1 AND folder_id=ANY($2::uuid[]) AND deleted_at IS NULL UNION SELECT 'file' AS kind,id FROM library_files WHERE user_id=$1 AND folder_id=ANY($2::uuid[]) AND deleted_at IS NULL LIMIT 501`, [userId, folders])).rows.map(row => ({ kind: row.kind as 'note' | 'file', id: String(row.id) }))] : undefined;
@@ -158,6 +179,7 @@ export function workspaceCapability(pool: Pool, userId: string, requestId: strin
     writeQueue = pending.catch(() => undefined);
     return pending;
   } };
+  return capability;
 }
 
 const contextIds = z.array(uuid).max(10).refine(ids => new Set(ids).size === ids.length);

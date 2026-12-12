@@ -32,6 +32,11 @@ it('persists approval across app restart and commits the exact resumed turn once
   expect(runs[0]).toMatchObject({ status: 'waiting_approval', pending: { value: { tool: 'trash_note', args: { id: note.id, baseRevision: note.revision } } } });
   const blocked = await app.inject({ method: 'POST', url: `/api/conversations/${input.id}/messages`, headers, payload: { requestId: randomUUID(), content: 'parallel' } });
   expect(blocked.statusCode).toBe(409);
+  const streamUrl=`/api/conversations/${input.id}/requests/${input.requestId}/stream`;
+  const pausedStream=await app.inject({url:streamUrl,headers});
+  expect(pausedStream.statusCode).toBe(200);
+  expect(pausedStream.body).toContain('waiting_approval');
+  const pauseCursor=Number((await pool.query('SELECT max(seq) AS seq FROM agent_stream_events WHERE request_id=$1',[input.requestId])).rows[0].seq);
   await app.close();
   model = fakeModel().respond(new AIMessage('已按批准完成。'));
   app = await open();
@@ -43,6 +48,13 @@ it('persists approval across app restart and commits the exact resumed turn once
   expect(detail.messages.at(-1)).toMatchObject({ status: 'completed', content: '已按批准完成。' });
   expect((await pool.query("SELECT id FROM notes WHERE title='created once'")).rowCount).toBe(1);
   expect((await pool.query('SELECT deleted_at FROM notes WHERE id=$1', [note.id])).rows[0].deleted_at).not.toBeNull();
+  expect(model.callCount).toBe(1);
+  const resumedStream=await app.inject({url:`${streamUrl}?after=${pauseCursor}`,headers});
+  expect(resumedStream.statusCode).toBe(200);
+  expect(resumedStream.body).toContain('turn_started');
+  expect(resumedStream.body).toContain('completed');
+  expect(resumedStream.body).not.toContain('waiting_approval');
+  expect(resumedStream.body).not.toContain(`id: ${pauseCursor}\n`);
   expect(model.callCount).toBe(1);
   expect((await app.inject({ method: 'POST', url: `/api/runs/${runs[0].id}/resume`, headers, payload: { pendingId: runs[0].pending.id, decision: 'approve' } })).statusCode).toBe(409);
 });

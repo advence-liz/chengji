@@ -23,6 +23,7 @@ let holdNext = false;
 let release: (() => void) | undefined;
 let calls = 0;
 let producePlan = false;
+let produceWorkers = false;
 
 test.beforeAll(async () => {
   await admin.query(`CREATE DATABASE ${database}`);
@@ -31,6 +32,10 @@ test.beforeAll(async () => {
     await registerAgentRoutes(instance, services, async () => {
       calls++;
       if (holdNext) { holdNext = false; await new Promise<void>(resolve => { release = resolve; }); }
+      if (produceWorkers) return fakeModel()
+        .respond(new AIMessage({content:'',tool_calls:[{id:randomUUID(),name:'delegate_task',args:{task:'核对独立资料线索',context:'仅研究合成测试上下文，不修改资料'}}]}))
+        .respond(new AIMessage('Worker 私有研究摘要：合成线索已核对，没有保存任何资料。'))
+        .respond(new AIMessage('Master 汇总结论：Worker 提供研究参考；本轮没有资料写入。'));
       if (producePlan) {
         const plan = {id:'review',title:'核对计划',steps:[{id:'source',title:'核对资料来源',status:'in_progress'}]};
         const step = {...plan,steps:[{...plan.steps[0],status:'completed'}]};
@@ -43,7 +48,7 @@ test.beforeAll(async () => {
   } });
   await app.listen({ port: 4359, host: '127.0.0.1' });
 });
-test.afterEach(() => { release?.(); release = undefined; holdNext = false; producePlan = false; });
+test.afterEach(() => { release?.(); release = undefined; holdNext = false; producePlan = false; produceWorkers = false; });
 test.afterAll(async () => {
   release?.(); await app?.close(); await pool.end();
   await admin.query(`DROP DATABASE IF EXISTS ${database}`); await admin.end();
@@ -67,6 +72,50 @@ async function queue(page: Page, content: string) {
 }
 async function tasks(page: Page) { return page.request.get(`${baseURL}/api/tasks`).then(response => response.json()) as Promise<BackgroundTaskPage>; }
 const card = (page: Page, content: string) => page.getByRole('article', { name: `后台任务 ${content}`, exact: true });
+
+test('executes Master to Worker to Master through the real graph and preserves private results on reopening',async({page},testInfo)=>{
+  const errors:string[]=[];page.on('pageerror',error=>errors.push(error.message));
+  await register(page);produceWorkers=true;
+  await queue(page,'委派独立研究后汇总');
+  await expect.poll(async()=> (await tasks(page)).items[0].status).toBe('completed');
+  const task=(await tasks(page)).items[0];
+  expect(task.workers).toHaveLength(1);
+  expect(task.workers![0]).toMatchObject({status:'completed',requestId:task.requestId,summary:'Worker 私有研究摘要：合成线索已核对，没有保存任何资料。'});
+  const taskCard=card(page,'委派独立研究后汇总');
+  await taskCard.getByRole('button',{name:'查看计划、步骤与追加要求',exact:true}).click();
+  const workers=taskCard.getByRole('region',{name:'Worker 执行',exact:true});
+  await expect(workers).toContainText('Worker 已完成');await expect(workers).toContainText('不代表资料已保存');
+  await expect(workers).toContainText('Worker 私有研究摘要');
+  await expect(taskCard).toContainText('已确认成功回执 0 项');
+  const conversation=await page.request.get(`${baseURL}/api/conversations/${task.conversationId}`).then(response=>response.json());
+  expect(conversation.messages.some((message:{role:string;content:string})=>message.role==='assistant'&&message.content.includes('Master 汇总结论'))).toBe(true);
+  const diagnostics=await page.request.get(`${baseURL}/api/runtime/diagnostics?requestId=${task.requestId}`).then(response=>response.json());
+  const worker=diagnostics.items.find((entry:{agentRole:string})=>entry.agentRole==='worker');
+  const master=diagnostics.items.find((entry:{agentRole:string})=>entry.agentRole==='master');
+  expect(worker).toMatchObject({workerId:task.workers![0].workerId,requestId:task.requestId});
+  expect(worker.runId).toBeTruthy();expect(worker.runId).toBe(master.runId);
+  expect(JSON.stringify(diagnostics)).not.toContain('Worker 私有研究摘要');expect(JSON.stringify(diagnostics)).not.toContain('Master 汇总结论');
+  await page.reload();await page.getByRole('button',{name:'后台任务',exact:true}).click();
+  await taskCard.getByRole('button',{name:'查看计划、步骤与追加要求',exact:true}).click();
+  await expect(workers).toContainText('Worker 私有研究摘要');
+  await page.setViewportSize({width:390,height:844});
+  expect(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth)).toBe(false);
+  await page.screenshot({path:testInfo.outputPath('master-worker-reopened-mobile.png'),fullPage:true});
+  await page.getByRole('button',{name:'运行能力管理',exact:true}).click();
+  const runtime=page.getByRole('region',{name:'运行能力管理',exact:true});
+  // Configuration loads asynchronously; measure the populated panel, not its loading shell.
+  await expect(runtime.getByRole('heading',{name:'工具目录',exact:true})).toBeVisible();
+  const geometry=await runtime.evaluate(element=>({bottom:element.getBoundingClientRect().bottom,viewport:innerHeight,scrollHeight:element.scrollHeight,clientHeight:element.clientHeight}));
+  expect(geometry.bottom).toBeLessThanOrEqual(geometry.viewport);
+  expect(geometry.scrollHeight).toBeGreaterThan(geometry.clientHeight);
+  await runtime.getByRole('textbox',{name:'诊断请求 ID',exact:true}).fill(task.requestId);
+  await runtime.getByRole('button',{name:'查询诊断',exact:true}).click();
+  await expect(runtime).toContainText(`Worker ID：${task.workers![0].workerId}`);
+  await expect(runtime).toContainText(`运行 ${worker.runId}`);
+  expect(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth)).toBe(false);
+  await page.screenshot({path:testInfo.outputPath('master-worker-diagnostics-mobile.png'),fullPage:true});
+  expect(errors).toEqual([]);
+});
 
 test('renders real Agent plan state separately from receipts and rebuilds it after page reopening', async ({ page }, testInfo) => {
   await register(page); producePlan = true;

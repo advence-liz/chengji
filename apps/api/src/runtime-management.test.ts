@@ -25,6 +25,20 @@ it('persists distinct tool call identities and known model usage through local d
  expect(rows.filter(row=>row.stage==='tool').map(row=>row.toolCallId).sort()).toEqual(['read-a','read-b']);
  expect(rows.find(row=>row.stage==='model')).toMatchObject({inputTokens:17,outputTokens:5,usageKnown:true,model:'test-model',modelSource:'configured',observedModel:'response-model',availableTools:['read_note'],configVersion:3});
 });
+it('persists master and worker identities under the same parent request without leaking child results',async()=>{
+ const requestId=randomUUID(),runId=randomUUID(),workerId=randomUUID();
+ await store.recordDiagnostic('worker-diagnostic-owner',{requestId,runId,stage:'model',agentRole:'master',durationMs:2});
+ await store.recordDiagnostic('worker-diagnostic-owner',{requestId,runId,stage:'model',agentRole:'worker',workerId,inputTokens:7,outputTokens:3});
+ const rows=await store.diagnostics('worker-diagnostic-owner',{requestId});
+ expect(rows).toHaveLength(2);
+ expect(rows.find(row=>row.agentRole==='worker')).toMatchObject({runId,workerId,inputTokens:7,outputTokens:3,usageKnown:true});
+ expect(rows.find(row=>row.agentRole==='master')).toMatchObject({runId,workerId:null});
+ expect(await store.diagnostics('other',{requestId})).toEqual([]);
+ await expect(store.recordDiagnostic('worker-diagnostic-owner',{requestId,stage:'model',agentRole:'worker',workerId,result:'PRIVATE_CHILD_RESULT'} as Parameters<typeof store.recordDiagnostic>[1])).rejects.toThrow();
+ await expect(store.recordDiagnostic('worker-diagnostic-owner',{requestId,stage:'model',agentRole:'worker',workerId:'SECRET'} as Parameters<typeof store.recordDiagnostic>[1])).rejects.toThrow();
+ await migrateRuntimeManagement(pool);
+ expect(await store.diagnostics('worker-diagnostic-owner',{requestId})).toHaveLength(2);
+});
 it('stores actual API model usage, response identity and final tools from sanitized callbacks',async()=>{
  const runtime=new RuntimeManagementStore(pool,agentToolRegistry,agentPromptDefinitions);
  const userId='actual-triage-callback';const snapshot=await runtime.activate(userId,0,{config:{...defaultRuntimeConfig,model:'configured-triage'},prompts:{triage:'PINNED_API_TRIAGE {{policy}}'}});

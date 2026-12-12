@@ -1,4 +1,7 @@
 import { z } from 'zod';
+import type { WorkerExecution } from './tasks.ts';
+import type { ScheduleVerificationResult } from './schedule-verification.ts';
+export * from './schedule-verification.ts';
 
 export type DocumentNode = { type: string; text?: string; attrs?: Record<string, string | number | number[] | boolean | null>; marks?: { type: string; attrs?: Record<string, string | number | boolean | null> }[]; content?: DocumentNode[] };
 export const documentNodeTypes = ['doc', 'paragraph', 'heading', 'text', 'bulletList', 'orderedList', 'listItem', 'blockquote', 'codeBlock', 'horizontalRule', 'hardBreak', 'image', 'audio', 'table', 'tableRow', 'tableCell', 'tableHeader'] as const;
@@ -122,7 +125,7 @@ export type MemorySuggestion = { key: string; value: string; reason: string };
 export type PersonalMemory = { id: string; key: string; value: string; revision: number; createdAt: string; updatedAt: string };
 export type ConversationWorkingState = { summary: string; conditions: Record<string, string>; progress: string | null; recent: ConversationMessage[]; throughMessageId: string | null };
 export type ConversationArchivePage = { items: ConversationMessage[]; nextCursor: string | null };
-export type ConversationMessage = { id: string; requestId: string; role: 'user' | 'assistant'; content: string; status: 'running' | 'waiting_approval' | 'waiting_input' | 'completed' | 'failed'; error: string | null; proposal: Proposal | null; noteChange?: NoteChange | null; savedNote?: { id: string; title: string } | null; businessResults?: BusinessResult[]; memorySuggestion?: MemorySuggestion | null; createdAt: string };
+export type ConversationMessage = { id: string; requestId: string; role: 'user' | 'assistant'; content: string; status: 'running' | 'waiting_approval' | 'waiting_input' | 'completed' | 'failed'; error: string | null; proposal: Proposal | null; noteChange?: NoteChange | null; savedNote?: { id: string; title: string } | null; verification?: ScheduleVerificationResult; businessResults?: BusinessResult[]; memorySuggestion?: MemorySuggestion | null; workers?: WorkerExecution[]; createdAt: string };
 export type NoteLookupResult = Pick<Note, 'id' | 'title' | 'updatedAt'>;
 export type ConversationDetail = { conversation: Conversation; messages: ConversationMessage[]; hasEarlierMessages?: boolean };
 export type ConversationPage = { items: Conversation[]; nextCursor: string | null };

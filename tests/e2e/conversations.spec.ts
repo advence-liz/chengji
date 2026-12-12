@@ -358,8 +358,12 @@ test('reconciles a committed send whose response never reaches the browser', asy
     if (route.request().method() !== 'POST') return route.continue();
     posts++;
     const saved = await route.fetch({ maxRetries: 0 });
-    expect(saved.status()).toBe(201);
-    await route.abort();
+    expect(saved.status()).toBe(200);
+    expect(saved.headers()['content-type']).toContain('text/event-stream');
+    // Confirm the upstream turn committed, then drop only its body. Headers still prove
+    // acceptance, so the client must replay via GET without resubmitting this POST.
+    expect(await saved.text()).toContain('"kind":"turn_end","status":"completed"');
+    await route.fulfill({ status: 200, headers: { 'Content-Type': 'text/event-stream' }, body: '' });
   });
   await send(page, '响应丢失但服务端已完成的消息');
   await expect(messages(page)).toContainText('京都旅行建议先确定日期');

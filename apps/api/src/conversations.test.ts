@@ -7,9 +7,11 @@ import { Pool } from 'pg';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { fakeModel } from '@langchain/core/testing';
 import { AIMessage } from '@langchain/core/messages';
+import * as agent from '../../../packages/agent/src/index.ts';
 import type { BaseChatModel } from '@langchain/core/language_models/chat_models';
 import { createApp } from './app.ts';
 import { registerAgentRoutes } from './agent-routes.ts';
+import { AgentStreamStore, STREAM_MAX_BYTES, STREAM_MAX_EVENTS } from './agent-stream-store.ts';
 import { ConversationStore } from './conversation-store.ts';
 import { DomainError, textToDocument, type ConversationDetail, type ConversationPage, type Note } from '../../../packages/core/src/index.ts';
 
@@ -57,6 +59,162 @@ describe.sequential('persistent Agent conversations with real Postgres', () => {
     await app?.close(); await pool.end();
     await admin.query(`DROP DATABASE IF EXISTS ${database}`); await admin.end();
     if (directory) await rm(directory, { recursive: true, force: true });
+  });
+
+  it('replays durable agent events for JSON turns without reexecuting and hides other owners', async () => {
+    const { input } = await create();
+    const before = calls;
+    const url = `/api/conversations/${input.id}/requests/${input.requestId}/stream`;
+    const response = await app.inject({ url, headers: { cookie: alice } });
+    expect(response.statusCode).toBe(200);
+    expect(response.headers['content-type']).toContain('text/event-stream');
+    const frames = response.body.split('\n\n').filter(frame => frame.includes('data:'));
+    const events = frames.map(frame => JSON.parse(frame.split('data:')[1]));
+    expect(events[0].event.kind).toBe('turn_started');
+    expect(events.at(-1).event).toEqual({ kind: 'turn_end', status: 'completed' });
+    const cursor = events.at(-2).id;
+    const replay = await app.inject({ url: `${url}?after=${cursor}`, headers: { cookie: alice } });
+    expect(replay.body).not.toContain(`id: ${cursor}\n`);
+    expect(replay.body).toContain('turn_end');
+    expect((await app.inject({ url, headers: { cookie: bob } })).statusCode).toBe(404);
+    expect(calls).toBe(before);
+  });
+
+  it('streams a delta over real HTTP before commit and disconnect does not cancel or reexecute the turn', async () => {
+    if(!app.server.listening) await app.listen({host:'127.0.0.1',port:0});
+    const address=app.server.address();
+    if(!address || typeof address==='string') throw new Error('Expected HTTP address');
+    const input={id:randomUUID(),requestId:randomUUID(),content:'Stream a response',noteId:null};
+    let release!:()=>void;
+    const hold=new Promise<void>(resolve=>{release=resolve;});
+    let finished!:()=>void;
+    const done=new Promise<void>(resolve=>{finished=resolve;});
+    const generate=vi.spyOn(agent,'generateConversationReply').mockImplementation(async options=>{
+      await options.onStreamEvent?.({kind:'text_delta',role:'master',messageId:'master-response',text:'Visible before commit'});
+      await hold;
+      expect(options.signal?.aborted).toBe(false);
+      finished();
+      return {content:'Committed answer'};
+    });
+    try {
+      const response=await fetch(`http://127.0.0.1:${address.port}/api/conversations`,{method:'POST',headers:{cookie:alice,'content-type':'application/json',accept:'text/event-stream'},body:JSON.stringify(input)});
+      expect(response.status).toBe(200);
+      const reader=response.body!.getReader();
+      let text='';
+      while(!text.includes('text_delta')) {const chunk=await reader.read();expect(chunk.done).toBe(false);text+=new TextDecoder().decode(chunk.value);}
+      expect((await read(input.id)).json<ConversationDetail>().messages.at(-1)?.status).toBe('running');
+      await reader.cancel();
+      release();await done;
+      await vi.waitFor(async()=>expect((await read(input.id)).json<ConversationDetail>().messages.at(-1)?.status).toBe('completed'));
+      const duplicate=await app.inject({method:'POST',url:'/api/conversations',headers:{cookie:alice},payload:input});
+      expect(duplicate.statusCode).toBe(200);
+      expect(generate).toHaveBeenCalledTimes(1);
+      const replay=await app.inject({url:`/api/conversations/${input.id}/requests/${input.requestId}/stream`,headers:{cookie:alice}});
+      expect(replay.body).toContain('text_delta');expect(replay.body).toContain('turn_end');
+    } finally {release();generate.mockRestore();}
+  });
+
+  it('bounds persisted transport bytes while preserving actual completion and rejects stale owners',async()=>{
+    const input={id:randomUUID(),requestId:randomUUID(),content:'Bound stream',noteId:null};
+    const generate=vi.spyOn(agent,'generateConversationReply').mockImplementation(async options=>{
+      const message=(await pool.query("SELECT * FROM agent_messages WHERE conversation_id=$1 AND role='assistant'",[input.id])).rows[0];
+      const run=(await pool.query('SELECT * FROM agent_runs WHERE request_id=$1',[input.requestId])).rows[0];
+      const claim={assistantId:message.id,attempt:message.attempt,requestId:input.requestId,content:input.content,created:true};
+      const streams=new AgentStreamStore(pool);
+      expect(await streams.append(run.user_id,input.id,claim,{kind:'tool_start',role:'master',toolCallId:'late',toolName:'read_note'},{id:run.id,token:randomUUID()})).toBe(false);
+      expect(await streams.append(run.user_id,input.id,{...claim,attempt:randomUUID()},{kind:'tool_start',role:'master',toolCallId:'late',toolName:'read_note'},{id:run.id,token:run.owner_token})).toBe(false);
+      for(let index=0;index<25;index++) await options.onStreamEvent?.({kind:'text_final',role:'worker',workerId:randomUUID(),messageId:`worker-${index}`,text:'x'.repeat(100000)});
+      return {content:'Business survives stream limit'};
+    });
+    try {
+      const response=await app.inject({method:'POST',url:'/api/conversations',headers:{cookie:alice},payload:input});
+      expect(response.json<ConversationDetail>().messages.at(-1)?.status).toBe('completed');
+      const rows=await pool.query('SELECT seq,event FROM agent_stream_events WHERE request_id=$1 ORDER BY seq',[input.requestId]);
+      expect(rows.rows.some(row=>row.event.code==='STREAM_LIMIT')).toBe(true);
+      expect(rows.rows.at(-1).event).toEqual({kind:'turn_end',status:'completed'});
+      expect(rows.rowCount).toBeLessThanOrEqual(STREAM_MAX_EVENTS);
+      expect(rows.rows.reduce((total,row)=>total+Buffer.byteLength(JSON.stringify(row.event)),0)).toBeLessThanOrEqual(STREAM_MAX_BYTES);
+      const cursor=rows.rows.at(-1).seq+1;
+      const expired=await app.inject({url:`/api/conversations/${input.id}/requests/${input.requestId}/stream?after=${cursor}`,headers:{cookie:alice}});
+      expect(expired.body).toContain('CURSOR_EXPIRED');
+    } finally {generate.mockRestore();}
+  });
+
+  it('caps event count, reserves terminal, and expires only transport history',async()=>{
+    const input={id:randomUUID(),requestId:randomUUID(),content:'Bound event count',noteId:null};
+    const generate=vi.spyOn(agent,'generateConversationReply').mockImplementation(async options=>{
+      for(let index=0;index<STREAM_MAX_EVENTS+5;index++) await options.onStreamEvent?.({kind:'tool_start',role:'master',toolCallId:`read-${index}`,toolName:'read_note'});
+      return {content:'Final answer survives cleanup'};
+    });
+    try {
+      const response=await app.inject({method:'POST',url:'/api/conversations',headers:{cookie:alice},payload:input});
+      expect(response.json<ConversationDetail>().messages.at(-1)?.status).toBe('completed');
+      const rows=await pool.query('SELECT seq,event FROM agent_stream_events WHERE request_id=$1 ORDER BY seq',[input.requestId]);
+      expect(rows.rowCount).toBe(STREAM_MAX_EVENTS);
+      expect(rows.rows.at(-2).event).toEqual({kind:'stream_notice',code:'STREAM_LIMIT'});
+      expect(rows.rows.at(-1).event).toEqual({kind:'turn_end',status:'completed'});
+      await pool.query("UPDATE agent_stream_requests SET expires_at=now()-interval '1 day' WHERE request_id=$1",[input.requestId]);
+      const expired=await app.inject({url:`/api/conversations/${input.id}/requests/${input.requestId}/stream`,headers:{cookie:alice}});
+      expect(expired.body).toContain('CURSOR_EXPIRED');
+      expect((await read(input.id)).json<ConversationDetail>().messages.at(-1)?.content).toBe('Final answer survives cleanup');
+    } finally {generate.mockRestore();}
+  });
+
+  it('fences terminal events with the exact committed owner and run version',async()=>{
+    const {input}=await create();
+    const head=(await pool.query('SELECT * FROM agent_stream_requests WHERE request_id=$1',[input.requestId])).rows[0];
+    const run=(await pool.query('SELECT * FROM agent_runs WHERE request_id=$1',[input.requestId])).rows[0];
+    const message=(await pool.query("SELECT id FROM agent_messages WHERE request_id=$1 AND role='assistant'",[input.requestId])).rows[0];
+    const claim={assistantId:message.id,attempt:head.attempt,requestId:input.requestId,content:input.content,created:true};
+    const streams=new AgentStreamStore(pool);
+    expect(head.terminal_token).toBeTruthy();
+    expect(await streams.append(run.user_id,input.id,claim,{kind:'turn_end',status:'completed'},{id:run.id,token:randomUUID()})).toBe(false);
+    // A newer execution changes the durable run version even when stream acceptance is unavailable.
+    await pool.query("UPDATE agent_runs SET updated_at=updated_at+interval '1 microsecond' WHERE id=$1",[run.id]);
+    expect(await streams.append(run.user_id,input.id,claim,{kind:'turn_end',status:'completed'},{id:run.id,token:head.terminal_token})).toBe(false);
+  });
+
+  it('commits business results even when the stream table fails inside the commit transaction',async()=>{
+    const generate=vi.spyOn(agent,'generateConversationReply').mockImplementation(async()=>{
+      await pool.query('ALTER TABLE agent_stream_requests RENAME TO temporarily_unavailable_stream_requests');
+      return {content:'Committed despite unavailable transport'};
+    });
+    try {
+      const {detail}=await create();
+      expect(detail.messages.at(-1)).toMatchObject({status:'completed',content:'Committed despite unavailable transport'});
+    } finally {
+      await pool.query('ALTER TABLE temporarily_unavailable_stream_requests RENAME TO agent_stream_requests');
+      generate.mockRestore();
+    }
+  });
+
+  it('keeps JSON business success when stream storage fails',async()=>{
+    const append=vi.spyOn(AgentStreamStore.prototype,'append').mockRejectedValue(new Error('synthetic storage failure'));
+    try {const {detail}=await create();expect(detail.messages.at(-1)?.status).toBe('completed');}finally{append.mockRestore();}
+  });
+
+  it('polls foreground worker progress and reopens persisted summaries through detail and archive APIs', async () => {
+    const worker = { workerId: randomUUID(), status: 'running' as const, startedAt: new Date().toISOString(), task: 'Find useful notes' };
+    const id = randomUUID();
+    const generate = vi.spyOn(agent, 'generateConversationReply').mockImplementation(async options => {
+      await options.onEvent?.({ kind: 'worker', text: 'started', worker });
+      const progress = await app.inject({ url: `/api/conversations/${id}?view=recent`, headers: { cookie: alice } });
+      expect(progress.statusCode).toBe(200);
+      expect(progress.json<ConversationDetail>().messages.at(-1)).toMatchObject({ status: 'running', content: '', workers: [worker] });
+      await options.onEvent?.({ kind: 'worker', text: 'finished', worker: { ...worker, status: 'completed', summary: 'Useful notes found' } });
+      return { content: 'Here is the answer.' };
+    });
+    try {
+      const response = await app.inject({ method: 'POST', url: '/api/conversations', headers: { cookie: alice }, payload: { id, requestId: randomUUID(), content: 'Find notes', noteId: null } });
+      expect(response.statusCode, response.body).toBe(201);
+      expect(response.json<ConversationDetail>().messages.at(-1)).toMatchObject({ status: 'completed', workers: [{ ...worker, status: 'completed', summary: 'Useful notes found' }] });
+      const reopened = await read(id);
+      expect(reopened.json<ConversationDetail>().messages.at(-1)?.workers?.[0].summary).toBe('Useful notes found');
+      const archive = await app.inject({ url: `/api/conversations/${id}/archive`, headers: { cookie: alice } });
+      expect(archive.statusCode).toBe(200);
+      expect(archive.json().items.at(-1).workers[0].status).toBe('completed');
+      expect((await read(id, bob)).statusCode).toBe(404);
+    } finally { generate.mockRestore(); }
   });
 
   it('serves an opt-in bounded transcript while retaining the legacy full view', async () => {

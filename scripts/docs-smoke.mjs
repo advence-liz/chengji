@@ -56,6 +56,13 @@ try {
   assert.ok(await page.locator('.vp-doc').innerText().then(text => text.includes('Desktop')));
   checks.push('rendered-architecture-diagram');
 
+  await navigate('technical/agent-runtime.html');
+  await page.locator('.vp-doc svg').first().waitFor({ timeout:30000 });
+  const delegationDiagram = await page.locator('.vp-doc svg').first().textContent();
+  assert.ok(delegationDiagram?.includes('Master') && delegationDiagram.includes('Worker'), 'Master/Worker diagram must render actual nodes');
+  assert.ok(await page.locator('.vp-doc').innerText().then(text => text.includes('最多两个 Worker 并行')));
+  checks.push('rendered-master-worker-delegation');
+
   await page.setViewportSize({ width:390, height:844 });
   await page.emulateMedia({ colorScheme:'dark' });
   for (const path of ['', 'guide/library.html', 'technical/agent-runtime.html', 'technical/clients.html', 'technical/engineering-and-operations.html', 'development.html', 'architecture/README.html']) {

@@ -2,6 +2,7 @@ import { BaseMessage, isAIMessage, isToolMessage } from '@langchain/core/message
 import { JsonPlusSerializer, type Checkpoint } from '@langchain/langgraph-checkpoint';
 import type { PoolClient } from 'pg';
 import { interruptedRunMessage } from './agent-runs.ts';
+import { terminateConversationWorkers } from './conversation-store.ts';
 
 type Row = Record<string, unknown>;
 export type TaskRecoveryDecision = 'unsupported' | 'waiting' | 'recovered';
@@ -61,7 +62,7 @@ export async function recoverInterruptedTask(client: PoolClient, task: Row): Pro
   }
   if (boundary.generated && !(await client.query('SELECT request_id FROM library_generated_receipts WHERE user_id=$1 AND request_id=$2 AND files IS NOT NULL',[task.user_id,requestId])).rowCount) return 'unsupported';
   await client.query("UPDATE agent_runs SET status='queued',owner_token=NULL,lease_expires_at=NULL,consumed_ms=$2,execution_started_at=NULL,error=NULL,automatic_recoveries=automatic_recoveries+1 WHERE id=$1", [run.id,run.spent]);
-  await client.query("UPDATE agent_messages SET status='failed',attempt=NULL,lease_expires_at=NULL,error=$2 WHERE id=$1", [assistant.id,'上次回复因服务中断未完成。消息已保留，可以重试。']);
+  await client.query(`UPDATE agent_messages SET status='failed',attempt=NULL,lease_expires_at=NULL,error=$2,workers=${terminateConversationWorkers('failed', 'TURN_LEASE_LOST')} WHERE id=$1`, [assistant.id,'上次回复因服务中断未完成。消息已保留，可以重试。']);
   await client.query("UPDATE background_tasks SET status='queued',owner_token=NULL,lease_expires_at=NULL,attempt=attempt+1,finished_at=NULL,error=NULL,result=NULL,updated_at=now() WHERE id=$1", [task.id]);
   await client.query("INSERT INTO background_task_events(task_id,kind,text) VALUES($1,'step','服务中断后从已确认检查点自动续接；保留原始请求、成果回执与累计预算')", [task.id]);
   return 'recovered';

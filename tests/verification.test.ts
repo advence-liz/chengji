@@ -4,6 +4,17 @@ import { describe, expect, it } from 'vitest';
 import { acquireVerificationSlot, manualChecks, runVerification, verificationEnvironment, verificationSteps } from '../scripts/verify.ts';
 
 describe('project verification contract', () => {
+  it('maps grounded complete schedule checks to behavioral and browser gates',()=>{
+    for(const id of ['unit','web-browser'])expect(verificationSteps.find(step=>step.id===id)?.flows).toContain('schedule-verification');
+    expect(existsSync(resolve('tests/e2e/schedule-verification.spec.ts'))).toBe(true);
+  });
+  it('maps streaming text, Worker lifecycle and nonstream fallback to behavioral and browser gates',()=>{
+    for(const id of ['unit','web-browser'])expect(verificationSteps.find(step=>step.id===id)?.flows).toContain('agent-streaming');
+    expect(existsSync(resolve('tests/e2e/streaming-chat.spec.ts'))).toBe(true);
+  });
+  it('maps master-worker delegation to both behavioral and real browser gates', () => {
+    for (const id of ['unit', 'web-browser']) expect(verificationSteps.find(step => step.id === id)?.flows).toContain('master-worker');
+  });
   it('maps native inference lifecycle and project privacy to explicit nonpaid checks', () => {
     expect(verificationSteps.find(step => step.id === 'unit')?.flows).toEqual(expect.arrayContaining(['semantic-native-lifecycle', 'project-privacy']));
     expect(manualChecks.find(check => check.id === 'offline-semantic')?.requirements.join(' ')).toContain('tests/semantic-native-lifecycle.test.ts');

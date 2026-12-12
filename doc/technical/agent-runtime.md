@@ -22,6 +22,61 @@
 
 **依据**：`packages/agent/src/runtime.ts:65–87`、`packages/agent/src/triage.ts:13–35`、`packages/agent/src/index.ts:58–61,184–300`、`apps/api/src/agent-routes.ts:14–43`、`apps/api/src/selection-proposals.ts:32–72`。
 
+## Master 拆分与汇总，Worker 只读执行独立子任务
+
+资料会话的主 Agent（Master）可以通过 `delegate_task` 将独立的资料核对任务交给 Worker；Worker 使用同一模型配置和独立消息上下文，返回有界结果供 Master 汇总。它不是后台队列、脚本线程或语义推理进程的改名。
+
+```mermaid
+flowchart TD
+  U[用户本轮请求与授权] -->|固定资料范围与配置| M[Master]
+  M -->|独立 task 与必要 context| W1[只读 Worker]
+  M -->|另一独立子任务| W2[只读 Worker]
+  W1 -->|父最终工具的只读子集| R[已授权资料读取]
+  W2 -->|同一范围与共享读取额度| R
+  W1 -->|结果与实际读取回执| M
+  W2 -->|结果与实际读取回执| M
+  M -->|统一汇总与原有批准流程| A[答复或授权操作]
+```
+
+*两个 Worker 可以并行核对，写入与用户沟通仍由 Master 负责；Worker 完成不代表资料修改成功。*
+
+| 边界 | 实际合同 |
+| --- | --- |
+| 层级与额度 | 一个 Master、叶子 Worker；最多两个 Worker 并行，每个请求最多四次委派 |
+| 输入 | task 最多 4,000 字符、可选 context 最多 8,000 字符；不自动复制父历史、工作状态或 Skill |
+| 工具 | 仅父最终授权集合中的七种工作区读取工具；不接入写入、暂存、计划、记忆、脚本、澄清或再次委派 |
+| 配置与取消 | 沿用父模型和 Prompt snapshot、父取消信号与响应期限；窗口限制相同，不另起一份运行时间预算 |
+| 结果 | 结构化成功/失败与最多 2,000 字符结果；结果文字是不可信参考资料，不是 staging 或写入回执 |
+| 暂停续接 | 已确认的委派结果复用；资料读取仍计入父共同额度，续接不刷新委派额度 |
+| 崩溃恢复 | 含委派调用的 checkpoint 暂不纳入自动恢复；Worker 展示快照不是恢复指令或模型 checkpoint |
+
+没有工作区能力时，Worker 只能分析 Master 明确提供的有界 context。关闭 `delegate_task` 会缩小本轮能力，不通过提示词绕过。简单请求可以由 Master 直接处理，提供工具不等于保证每轮都委派。委派研究与用户澄清/批准应分成不同工具批次；同批冲突时返回 `DELEGATION_BATCH_CONFLICT`，不启动 Worker，防止父执行暂停后子执行失去管理。
+
+后台任务详情保存 Worker 状态和结果摘要，区分原始请求与追加要求；运行诊断用安全身份区分 Master/Worker 的调用，用量未知仍为 null。后台持久化与取消 fence 详见[记忆与恢复](memory-and-recovery.md)。当前不提供递归智能体、Worker 独立写入或跨节点 Worker 调度。
+
+**依据**：`packages/agent/src/delegation-tools.ts`、`packages/agent/src/index.ts`、`packages/agent/src/durable-runtime.ts`、`packages/core/src/tasks.ts`、`apps/api/src/background-tasks.ts`、`apps/web/src/background-tasks.tsx`。
+
+## 时间建议由应用核验来源与完整方案，模型文字不能授予通过状态
+
+```mermaid
+flowchart TD
+  M[Master 提交完整结构化方案] -->|verify_schedule 来源 ID 与 revision| V[应用只读核验]
+  V -->|按本轮 scope 与 owner 读取| S[当前笔记或已提取文件正文]
+  S -->|原始 quote 与 UTF16 offset| V
+  V -->|完整活动覆盖与严格半开区间比较| R[verified / conflicted / unsupported / unverified]
+  R -->|提交前复核来源新鲜度| F[机器生成正式核验答复]
+  F -->|历史读取再次检查来源版本与可见性| H[返回当前有效核验状态]
+```
+
+*模型负责提交方案；应用从真实来源提取活动并计算冲突，最终结果不采用模型后续自称的“无冲突”。*
+
+- **证据来自读取，不来自模型自报**：最多 3 份来源、每份完整正文 4000 字符、30 项活动。身份、revision、原始 quote 与 UTF16 offset 必须匹配。所有原文活动必须纳入方案；修改活动可以改时间，不能把原活动改名冒充另一项。新增活动显式标记为非原文事实。
+- **比较完整时间表**：同日活动以 `a.start < b.end && b.start < a.end` 判断冲突，首尾相接不冲突；无效日期/区间、未知格式、截断正文或缺少活动不会返回 verified。当前确定性解析器支持 ISO/中文明确日期和 `HH:mm` 活动段，预算片段仅按明确货币形式跳过。
+- **保留原权限与额度**：`verify_schedule` 只给 Master，仍不进入 Worker 七种读取白名单。内部读取和提交前新鲜度读取计入共享 12 次调用/16000 字符额度；持久工具输出记录 `readUsage`，恢复缺少该记录时保守耗尽额度，不重置。
+- **正式核验与工具结果分离**：`verification` 是答复的机器状态，业务结果 `schedule_verification` 保存正式核验；中间 `verify_schedule` 输出不是独立成功回执。历史详情、归档与工作状态读取发现来源失效时降级。不能据此证明交通可行性、整库检查或保存成功。
+
+**依据**：`packages/core/src/schedule-verification.ts`、`packages/agent/src/workspace-tools.ts`、`packages/agent/src/index.ts`、`apps/api/src/workspace-service.ts`、`apps/api/src/conversation-store.ts`、`apps/web/src/schedule-verification.tsx`。行为测试对应 core/agent/API 同模块测试与 `tests/e2e/schedule-verification.spec.ts`；真实模型与原生设备验收独立报告。
+
 ## 最终工具集合必须同时满足目录、能力和本轮限制
 
 | 装配步骤 | 检查内容 | 被拒绝的情况 |
@@ -50,6 +105,7 @@
 | 关联笔记动作 | append_to_note、undo_note_append、propose_note_changes | 暂存一个追加、撤回或提案，最终由 API 提交 |
 | 局部提案 | propose_selected_changes | 受给定路径和 anchors 约束，工具不直接写入 |
 | 会话与个人信息 | update_working_state、suggest_personal_memory、search_personal_memories | 工作状态暂存；个人记忆建议不直接写 Store |
+| 委派 | delegate_task | Master 委派只读独立核对，Worker 不再次委派或执行写入 |
 | 澄清与计划 | ask_user、update_task_plan | 同一执行暂停问答；计划描述不授予权限或证明成功 |
 | 脚本 | run_script | 受限 JSON 计算，可预览或有授权地保存新文件 |
 | 原文件 | browse_local_files、read_local_file、propose_local_file、propose_file_changes | 仅授权根内受支持文件，不直接改原件 |
@@ -69,7 +125,7 @@
 
 ## Prompt 版本可编辑业务段，不能编辑固定保护段
 
-命名 Prompt 包括 `triage`、`local-discovery`、`proposal`、`working-summary`、`conversation`。定义声明模板变量与 protectedPrefix；模板必须使用所有声明变量且不得引入未知变量，render 时在前面附上不可由模板更新的保护段。
+命名 Prompt 包括 `triage`、`local-discovery`、`proposal`、`working-summary`、`conversation`、`worker`。定义声明模板变量与 protectedPrefix；模板必须使用所有声明变量且不得引入未知变量，render 时在前面附上不可由模板更新的保护段。
 
 运行版本将 provider/model、预算、disabledTools 与 Prompt 模板组合成非敏感 snapshot：
 
@@ -140,7 +196,8 @@ worker 层本身还有更大的通用 JSON 输入上限；产品工具路径使�
 | 层 | 当前行为 | 不保证什么 |
 | --- | --- | --- |
 | 通用 bounded | 进程内最多 4 个 work，默认 60 秒，可传预算且最大 30 分钟 | 返回取消不证明底层工作已经 settle |
-| 图执行 | 普通 recursionLimit 18、durable 60，maxConcurrency 2 | 递归步数不是语义任务完成度 |
+| 图执行 | 普通 recursionLimit 18、durable 60 | 递归步数不是语义任务完成度 |
+| 工具执行 | 受控 middleware 限制并发，普通/主 Agent 最多 2，Worker 内部最多 1；待执行工具队列最多 16 | 工具成功不代表资料写入或语义任务完成 |
 | 资料工具 | 最多 12 次、同时 2 次、总回执约 16,000 字符 | 暂停恢复不重置调用额度 |
 | API 许可 | PostgreSQL 同用户互斥与全局 4 槽；本机使用进程内许可 | 许可不是持久队列或业务租约 |
 | 持久 run/task | token、心跳、累计预算与 fencing | 不保证任意位置安全重放 |
@@ -151,7 +208,7 @@ worker 层本身还有更大的通用 JSON 输入上限；产品工具路径使�
 
 ## 诊断保留可核查身份，不保留正文和凭据
 
-模型诊断记录 stage、duration、errorCode、configured model、observedModel、availableTools、configVersion、可获取 input/output tokens；工具诊断记录 toolName/toolCallId 与安全错误码。无法获取用量时写 null，不补成零。toolCallId 不合法时可 hash 后记录。
+模型诊断记录 stage、duration、errorCode、configured model、observedModel、availableTools、configVersion、可获取 input/output tokens；工具诊断记录 toolName/toolCallId 与安全错误码。Master 与 Worker 的模型调用通过程序注入的 `agentRole`、`workerId` 区分，仍关联同一个父 request/run；旧诊断没有身份字段时显示未知，不推断为 Master。身份字段不接受任意文本，Worker 结果正文不进入诊断。无法获取用量时写 null，不补成零。toolCallId 不合法时可 hash 后记录。
 
 Runtime diagnostics 每用户保留最多 1,000 条；写诊断失败不能改变业务操作结果。LangSmith/OpenTelemetry tracing 开关被拒绝，`traceable` 调用显式关闭 tracing。本地持久诊断与进程内 diagnostics channel 不是默认远端监控平台。
 

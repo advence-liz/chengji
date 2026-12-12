@@ -1,9 +1,12 @@
+import { workspaceCapability } from './workspace-service.ts';
+import { scheduleVerificationResultSchema, renderScheduleVerification, unverifiedSchedule } from '../../../packages/core/src/schedule-verification.ts';
 import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import type { Pool, PoolClient } from 'pg';
 import { z } from 'zod';
 import { createNoteSchema, documentSchema, noteActionSchema, textToDocument, DomainError, type Conversation, type ConversationDetail, type ConversationMessage, type ConversationPage, type ConversationWorkingState, type DocumentNode, type Note, type NoteAction, type NoteChange, type Proposal } from '../../../packages/core/src/index.ts';
 import type { ConversationReply } from '../../../packages/agent/src/index.ts';
+import { workerExecutionSchema, type WorkerExecution } from '../../../packages/core/src/tasks.ts';
 import { mapNote, NotesStore, proposalInputSchema, transaction } from './store.ts';
 
 export async function migrateConversationMemory(pool: Pool) {
@@ -18,6 +21,7 @@ export async function migrateConversationMemory(pool: Pool) {
     ALTER TABLE agent_messages ADD COLUMN IF NOT EXISTS business_results jsonb NOT NULL DEFAULT '[]';
     ALTER TABLE agent_messages ADD COLUMN IF NOT EXISTS memory_suggestion jsonb;
     ALTER TABLE agent_messages ADD COLUMN IF NOT EXISTS note_change jsonb;
+    ALTER TABLE agent_messages ADD COLUMN IF NOT EXISTS workers jsonb NOT NULL DEFAULT '[]';
     CREATE INDEX IF NOT EXISTS agent_messages_undoable_append_idx ON agent_messages(conversation_id,(note_change->>'noteId'),ordinal DESC)
       WHERE role='assistant' AND status='completed' AND note_change->>'kind'='append' AND note_change->>'undoneBy' IS NULL;
   `);
@@ -28,17 +32,33 @@ export type ConversationTurn = { content: string; requestId: string; retry?: boo
 export type ClaimedTurn = { assistantId: string; attempt: string; requestId: string; content: string; created: boolean };
 const interrupted = '上次回复因服务中断未完成。消息已保留，可以重试。';
 const iso = (value: unknown) => value instanceof Date ? value.toISOString() : String(value);
+// Evaluated inside the parent UPDATE, so cancellation/expiry and child termination are atomic.
+export const terminateConversationWorkers = (status: 'failed' | 'cancelled', errorCode: string) => `(SELECT COALESCE(jsonb_agg(CASE WHEN worker->>'status'='running' THEN worker || jsonb_build_object('status','${status}','finishedAt',to_char(clock_timestamp() AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),'errorCode','${errorCode}') ELSE worker END ORDER BY ordinal), '[]'::jsonb) FROM jsonb_array_elements(workers) WITH ORDINALITY AS child(worker,ordinal))`;
 export function mapConversation(row: Row): Conversation {
   return { id: String(row.id), title: String(row.title), noteId: row.note_id ? String(row.note_id) : null, noteTitle: row.note_title ? String(row.note_title) : null, createdAt: iso(row.created_at), updatedAt: row.sort_time ? String(row.sort_time) : iso(row.updated_at) };
 }
 function mapMessage(row: Row): ConversationMessage {
   const value = row.proposal as Row | null;
   const proposal: Proposal | null = value ? { id: String(value.id), noteId: String(value.note_id), baseRevision: Number(value.base_revision), title: String(value.title), document: value.document as Proposal['document'], summary: String(value.summary), status: value.status as Proposal['status'], createdAt: iso(value.created_at), expiresAt: iso(value.expires_at) } : null;
-  return { id: String(row.id), requestId: String(row.request_id), role: row.role as ConversationMessage['role'], content: String(row.content), status: row.status as ConversationMessage['status'], error: row.error ? String(row.error) : null, proposal, savedNote: row.saved_note_id ? { id: String(row.saved_note_id), title: String(row.saved_note_title) } : null, createdAt: iso(row.created_at), ...(Array.isArray(row.business_results) && row.business_results.length ? { businessResults: row.business_results as ConversationMessage['businessResults'] } : {}), ...(row.memory_suggestion ? { memorySuggestion: row.memory_suggestion as ConversationMessage['memorySuggestion'] } : {}), ...(row.note_change ? { noteChange: row.note_change as NoteChange } : {}) };
+  return { id: String(row.id), requestId: String(row.request_id), role: row.role as ConversationMessage['role'], content: String(row.content), status: row.status as ConversationMessage['status'], error: row.error ? String(row.error) : null, proposal, savedNote: row.saved_note_id ? { id: String(row.saved_note_id), title: String(row.saved_note_title) } : null, createdAt: iso(row.created_at), ...(Array.isArray(row.business_results) && row.business_results.length ? { businessResults: row.business_results as ConversationMessage['businessResults'] } : {}), ...(row.memory_suggestion ? { memorySuggestion: row.memory_suggestion as ConversationMessage['memorySuggestion'] } : {}), ...(row.note_change ? { noteChange: row.note_change as NoteChange } : {}), ...(Array.isArray(row.workers) && row.workers.length ? { workers: row.workers as WorkerExecution[] } : {}) };
 }
 
 export class ConversationStore {
   constructor(readonly pool: Pool) {}
+
+  private async freshMessages(userId:string,messages:ConversationMessage[],client:Pool|PoolClient=this.pool) {
+    for(const message of messages) {
+      const receipt=message.businessResults?.findLast(entry=>entry.tool==='schedule_verification');
+      if(!receipt) continue;
+      const parsed=scheduleVerificationResultSchema.safeParse(receipt.data);
+      const capability=workspaceCapability(client as Pool,userId,message.requestId);
+      const result=parsed.success ? await capability.revalidateSchedule!(parsed.data,new AbortController().signal) : unverifiedSchedule('INVALID_VERIFICATION_RESULT');
+      message.verification=result;
+      message.businessResults=message.businessResults?.map(entry=>entry.tool==='schedule_verification'?{...entry,data:result}:entry.tool==='verify_schedule' && result.status==='unverified'?{...entry,data:{...result,issues:result.issues}}:entry);
+      if(parsed.success && parsed.data.status!==result.status) message.content=renderScheduleVerification(result);
+    }
+    return messages;
+  }
 
   private async owned(client: Pool | PoolClient, userId: string, id: string, lock = false) {
     const result = await client.query(`SELECT *,to_char(updated_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS sort_time FROM agent_conversations WHERE id=$1 AND user_id=$2 AND deleted_at IS NULL${lock ? ' FOR UPDATE' : ''}`, [id, userId]);
@@ -60,10 +80,10 @@ export class ConversationStore {
 
   async detail(userId: string, id: string, recent = false): Promise<ConversationDetail> {
     const conversation = await this.owned(this.pool, userId, id);
-    await this.pool.query("UPDATE agent_messages SET status='failed',error=$2,attempt=NULL,lease_expires_at=NULL WHERE conversation_id=$1 AND status='running' AND lease_expires_at<=now()", [id, interrupted]);
+    await this.pool.query(`UPDATE agent_messages SET status='failed',error=$2,attempt=NULL,lease_expires_at=NULL,workers=${terminateConversationWorkers('failed', 'TURN_LEASE_LOST')} WHERE conversation_id=$1 AND status='running' AND lease_expires_at<=now()`, [id, interrupted]);
     const result = await this.pool.query(`SELECT m.*,to_jsonb(p) AS proposal,n.title AS saved_note_title FROM agent_messages m LEFT JOIN proposals p ON p.id=m.proposal_id AND p.user_id=$2 LEFT JOIN notes n ON n.id=m.saved_note_id AND n.user_id=$2 WHERE m.conversation_id=$1 ORDER BY m.ordinal ${recent ? 'DESC LIMIT 51' : 'ASC'}`, [id, userId]);
-    if (recent) return { conversation: mapConversation(conversation), messages: result.rows.slice(0, 50).reverse().map(mapMessage), hasEarlierMessages: result.rows.length > 50 };
-    return { conversation: mapConversation(conversation), messages: result.rows.map(mapMessage) };
+    if (recent) return { conversation: mapConversation(conversation), messages: await this.freshMessages(userId,result.rows.slice(0, 50).reverse().map(mapMessage)), hasEarlierMessages: result.rows.length > 50 };
+    return { conversation: mapConversation(conversation), messages: await this.freshMessages(userId,result.rows.map(mapMessage)) };
   }
 
   async executionInput(userId: string, id: string, requestId: string) {
@@ -102,6 +122,7 @@ export class ConversationStore {
       if (state && ordinal !== undefined && (!messages.some(message => message.id === state.throughMessageId) || state.recent.some(old => !messages.some(message => message.id === old.id)))) {
         messages = (await full()).rows.map(mapMessage);
       }
+      messages=await this.freshMessages(userId,messages,client);
       if (state) {
         const live = new Map(messages.map(message => [message.id, message]));
         state.recent = state.recent.flatMap(message => live.has(message.id) ? [live.get(message.id)!] : []);
@@ -117,7 +138,7 @@ export class ConversationStore {
       before = Buffer.from(cursor, 'base64url').toString('utf8');
       if (cursor.length > 64 || !/^[1-9]\d{0,18}$/.test(before) || BigInt(before) > 9223372036854775807n || Buffer.from(before).toString('base64url') !== cursor) throw new DomainError('INVALID_CURSOR', '消息档案分页位置无效');
     }
-    await this.pool.query("UPDATE agent_messages SET status='failed',error=$2,attempt=NULL,lease_expires_at=NULL WHERE conversation_id=$1 AND status='running' AND lease_expires_at<=now()", [id, interrupted]);
+    await this.pool.query(`UPDATE agent_messages SET status='failed',error=$2,attempt=NULL,lease_expires_at=NULL,workers=${terminateConversationWorkers('failed', 'TURN_LEASE_LOST')} WHERE conversation_id=$1 AND status='running' AND lease_expires_at<=now()`, [id, interrupted]);
     const result = await this.pool.query(`SELECT m.*,to_jsonb(p) AS proposal,n.title AS saved_note_title
       FROM agent_messages m LEFT JOIN proposals p ON p.id=m.proposal_id AND p.user_id=$2
       LEFT JOIN notes n ON n.id=m.saved_note_id AND n.user_id=$2
@@ -125,7 +146,7 @@ export class ConversationStore {
       ORDER BY m.ordinal DESC LIMIT 51`, [id, userId, before]);
     const page = result.rows.slice(0, 50);
     const oldest = page.at(-1);
-    return { items: page.reverse().map(mapMessage), nextCursor: result.rows.length > 50 && oldest ? Buffer.from(String(oldest.ordinal)).toString('base64url') : null };
+    return { items: await this.freshMessages(userId,page.reverse().map(mapMessage)), nextCursor: result.rows.length > 50 && oldest ? Buffer.from(String(oldest.ordinal)).toString('base64url') : null };
   }
 
   async saveAnswer(userId: string, id: string, messageId: string): Promise<Note> {
@@ -159,7 +180,7 @@ export class ConversationStore {
       }
       const conversation = await this.owned(client, userId, id, true);
       if (source && (conversation.note_id ?? null) !== source.noteId) throw new DomainError('REQUEST_CONFLICT', '同一请求不能更换对话资料', 409);
-      await client.query("UPDATE agent_messages SET status='failed',error=$2,attempt=NULL,lease_expires_at=NULL WHERE conversation_id=$1 AND status='running' AND lease_expires_at<=now()", [id, interrupted]);
+      await client.query(`UPDATE agent_messages SET status='failed',error=$2,attempt=NULL,lease_expires_at=NULL,workers=${terminateConversationWorkers('failed', 'TURN_LEASE_LOST')} WHERE conversation_id=$1 AND status='running' AND lease_expires_at<=now()`, [id, interrupted]);
       const existing = await client.query('SELECT * FROM agent_messages WHERE conversation_id=$1 AND request_id=$2 ORDER BY ordinal', [id, turn.requestId]);
       if (existing.rowCount) {
         const user = existing.rows.find((row) => row.role === 'user');
@@ -183,6 +204,44 @@ export class ConversationStore {
       await client.query("INSERT INTO agent_messages(id,conversation_id,request_id,role,status,attempt,lease_expires_at) VALUES($1,$2,$3,'assistant','running',$4,now()+interval '120 seconds')", [assistantId, id, turn.requestId, attempt]);
       await client.query('UPDATE agent_conversations SET updated_at=now() WHERE id=$1', [id]);
       return { assistantId, attempt, requestId: turn.requestId, content: turn.content, created: true };
+    });
+  }
+
+  async recordWorker(userId: string, id: string, claim: ClaimedTurn, event: WorkerExecution, binding?: { id: string; token: string }): Promise<boolean> {
+    const parsed = workerExecutionSchema.safeParse(event);
+    if (!parsed.success) return false;
+    return transaction(this.pool, async client => {
+      // Same lock order as completion/cancellation: run -> conversation -> message.
+      // Legacy standalone stores may not have the optional durable runtime tables yet.
+      const tables = await client.query("SELECT to_regclass('agent_runs') IS NOT NULL AS present");
+      if (tables.rows[0].present) {
+        const run = await client.query('SELECT *,lease_expires_at>clock_timestamp() AS live FROM agent_runs WHERE user_id=$1 AND conversation_id=$2 AND request_id=$3 FOR UPDATE', [userId, id, claim.requestId]);
+        if (run.rowCount || binding) {
+          const row = run.rows[0];
+          if (!row || !binding || row.id !== binding.id || row.owner_token !== binding.token || row.status !== 'running' || !row.live) return false;
+        }
+      } else if (binding) return false;
+      const conversation = await client.query('SELECT id FROM agent_conversations WHERE id=$1 AND user_id=$2 AND deleted_at IS NULL FOR UPDATE', [id, userId]);
+      if (!conversation.rowCount) return false;
+      const message = await client.query("SELECT workers FROM agent_messages WHERE id=$1 AND conversation_id=$2 AND request_id=$3 AND attempt=$4 AND role='assistant' AND status='running' AND lease_expires_at>clock_timestamp() FOR UPDATE", [claim.assistantId, id, claim.requestId, claim.attempt]);
+      if (!message.rowCount) return false;
+      const workers = message.rows[0].workers as WorkerExecution[];
+      const index = workers.findIndex(worker => worker.workerId === parsed.data.workerId);
+      if (index >= 0) {
+        if (workers[index].status !== 'running') return false;
+        // Identity/task/start time are fixed by the first accepted event.
+        workers[index] = { ...workers[index], ...parsed.data, startedAt: workers[index].startedAt, ...(workers[index].task ? { task: workers[index].task } : {}) };
+      } else {
+        if (workers.length >= 4) return false;
+        workers.push(parsed.data);
+      }
+      const runFence = tables.rows[0].present ? binding
+        ? 'AND EXISTS (SELECT 1 FROM agent_runs r WHERE r.id=$6 AND r.owner_token=$7 AND r.user_id=$8 AND r.conversation_id=$3 AND r.request_id=$4 AND r.status=\'running\' AND r.lease_expires_at>clock_timestamp())'
+        : 'AND NOT EXISTS (SELECT 1 FROM agent_runs r WHERE r.user_id=$6 AND r.conversation_id=$3 AND r.request_id=$4)'
+        : '';
+      const values = [claim.assistantId, JSON.stringify(workers), id, claim.requestId, claim.attempt, ...(tables.rows[0].present ? binding ? [binding.id, binding.token, userId] : [userId] : [])];
+      const updated = await client.query(`UPDATE agent_messages SET workers=$2 WHERE id=$1 AND conversation_id=$3 AND request_id=$4 AND attempt=$5 AND status='running' AND lease_expires_at>clock_timestamp() ${runFence} RETURNING id`, values);
+      return !!updated.rowCount;
     });
   }
 
@@ -213,7 +272,7 @@ export class ConversationStore {
   }
 
   async cancelRequest(userId: string, id: string, requestId: string) {
-    await this.pool.query("UPDATE agent_messages m SET status='failed',error='任务已取消，之前成功的资料操作不会自动撤销。',attempt=NULL,lease_expires_at=NULL FROM agent_conversations c WHERE m.conversation_id=c.id AND c.user_id=$1 AND c.id=$2 AND m.request_id=$3 AND m.status IN ('running','waiting_approval','waiting_input')", [userId, id, requestId]);
+    await this.pool.query(`UPDATE agent_messages m SET status='failed',error='任务已取消，之前成功的资料操作不会自动撤销。',attempt=NULL,lease_expires_at=NULL,workers=${terminateConversationWorkers('cancelled', 'TURN_CANCELLED')} FROM agent_conversations c WHERE m.conversation_id=c.id AND c.user_id=$1 AND c.id=$2 AND m.request_id=$3 AND m.status IN ('running','waiting_approval','waiting_input')`, [userId, id, requestId]);
   }
 
   private async writeDocument(client: PoolClient, userId: string, note: Note, document: DocumentNode): Promise<Note> {
@@ -297,6 +356,6 @@ export class ConversationStore {
   }
 
   async fail(userId: string, id: string, claim: ClaimedTurn, error: string) {
-    await this.pool.query("UPDATE agent_messages m SET status='failed',error=$4,attempt=NULL,lease_expires_at=NULL FROM agent_conversations c WHERE m.id=$1 AND m.attempt=$2 AND m.status='running' AND m.conversation_id=c.id AND c.user_id=$3 AND c.id=$5", [claim.assistantId, claim.attempt, userId, error, id]);
+    await this.pool.query(`UPDATE agent_messages m SET status='failed',error=$4,attempt=NULL,lease_expires_at=NULL,workers=${terminateConversationWorkers('failed', 'TURN_FAILED')} FROM agent_conversations c WHERE m.id=$1 AND m.attempt=$2 AND m.status='running' AND m.conversation_id=c.id AND c.user_id=$3 AND c.id=$5 AND m.request_id=$6`, [claim.assistantId, claim.attempt, userId, error, id, claim.requestId]);
   }
 }

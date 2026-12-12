@@ -1,3 +1,5 @@
+import { AgentStreamStore } from './agent-stream-store.ts';
+import { createAgentSse } from './agent-stream-sse.ts';
 import type { TaskExecutionEvent } from '../../../packages/core/src/tasks.ts';
 import type { AgentDiagnostic } from '../../../packages/agent/src/runtime-diagnostics.ts';
 import { measureConversationStage } from './conversation-metrics.ts';
@@ -26,12 +28,14 @@ export function registerConversationRoutes(app: FastifyInstance, services: ApiSe
   const store = new ConversationStore(services.pool);
   const memories = new PersonalMemoryStore(services.pool);
   const runs = new AgentRunStore(services.pool);
+  const streams = new AgentStreamStore(services.pool);
+  const stream = createAgentSse(app,streams);
   const active = new Map<string, AbortController>();
-  const executeTurn = createConversationTurn({ store, memories, modelFactory, runs, acquireAgentPermit: services.acquireAgentPermit, getNote: services.getNote,
+  const executeTurn = createConversationTurn({ store, memories, modelFactory, runs, streams, acquireAgentPermit: services.acquireAgentPermit, getNote: services.getNote,
     turnOptions: async (userId,requestId) => { const options = await loadTurnOptions(services.pool,userId,requestId); if (options.runtimeSnapshot && services.runtimeManagement) services.runtimeManagement.assertCompatible(options.runtimeSnapshot, await services.runtimeManagement.snapshot(userId)); return options; },
     workspace: (userId,requestId,allowWrites,binding) => {
       const capability = workspaceCapability(services.pool,userId,requestId,allowWrites,services.dataDir,binding,services.semanticSearch);
-      return { execute: async (...args) => {
+      return { revalidateSchedule: capability.revalidateSchedule, execute: async (...args) => {
         const result = await capability.execute(...args);
         const object = result as { source?: { kind: string; id: string; revision: number }; items?: { source?: { kind: string; id: string; revision: number } }[] };
         if (['read_note', 'read_note_structure', 'read_file', 'semantic_search', 'list_notes', 'list_files'].includes(args[0].kind)) {
@@ -144,6 +148,12 @@ export function registerConversationRoutes(app: FastifyInstance, services: ApiSe
     return store.list(userId, query.cursor);
   });
   app.get('/api/conversations/:id', async (request) => store.detail(await services.requireUser(request), uuid.parse((request.params as { id: string }).id), recentView(request.query)));
+  app.get('/api/conversations/:id/requests/:requestId/stream',async(request,reply)=>{
+    const userId=await services.requireUser(request);
+    const params=z.object({id:uuid,requestId:uuid}).parse(request.params);
+    const query=z.object({after:z.coerce.number().int().min(0).max(2147483647).default(0)}).strict().parse(request.query);
+    return stream(reply,userId,params.id,params.requestId,query.after);
+  });
   app.post('/api/conversations', async (request, reply) => {
     const userId = await services.requireUser(request);
     const recent = recentView(request.query);
@@ -151,6 +161,10 @@ export function registerConversationRoutes(app: FastifyInstance, services: ApiSe
     await bindTurnOptions(services.pool,userId,input.id,input.requestId,input.content,{ contextNoteIds:input.contextNoteIds,contextFileIds:input.contextFileIds,contextFolderIds:input.contextFolderIds,contextAssetIds:input.contextAssetIds,materialScope:input.materialScope,skillPackageId:input.skillPackageId,autoSkill:input.autoSkill,skillId:input.skillId,allowWorkspaceWrites:input.allowWorkspaceWrites }, services.runtimeManagement);
     if (input.materialScope === 'selected' && input.noteId) await checkAttachedScope(userId,input.requestId,input.noteId);
     const claim = await measureConversationStage('claim', () => store.claim(userId, input.id, input, { noteId: input.noteId }));
+    if(request.headers.accept?.split(',').some(value=>value.trim().split(';')[0]==='text/event-stream')) {
+      if(claim) await streams.accept(userId,input.id,claim).catch(()=>undefined);
+      return stream(reply,userId,input.id,input.requestId,0,()=>execute(userId,input.id,claim,undefined,recent));
+    }
     return reply.code(claim?.created ? 201 : 200).send(await execute(userId, input.id, claim, services.requestSignal?.(request), recent));
   });
   app.post('/api/conversations/:id/messages/:messageId/note', async (request) => {
@@ -177,6 +191,10 @@ export function registerConversationRoutes(app: FastifyInstance, services: ApiSe
     if (input.materialScope === 'selected' && existing.conversation.noteId) await checkAttachedScope(userId,input.requestId,existing.conversation.noteId);
     const claim = await measureConversationStage('claim', () => store.claim(userId, id, input));
     if (claim && input.retry && (await runs.list(userId, input.requestId)).length) await runs.queueRetry(userId,id,input.requestId);
+    if(request.headers.accept?.split(',').some(value=>value.trim().split(';')[0]==='text/event-stream')) {
+      if(claim) await streams.accept(userId,id,claim).catch(()=>undefined);
+      return stream(reply,userId,id,input.requestId,0,()=>execute(userId,id,claim,undefined,recent));
+    }
     return reply.code(claim?.created ? 201 : 200).send(await execute(userId, id, claim, services.requestSignal?.(request), recent));
   });
 }

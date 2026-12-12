@@ -27,7 +27,7 @@ test.beforeAll(async () => {
   app = await createApp({ pool, dataDir: directory, baseURL, authSecret: randomUUID() + randomUUID(), allowSignUp: true, registerRoutes: async (instance, services) => {
     await registerAgentRoutes(instance, services, async () => {
       modelCalls++;
-      return fakeModel().respondWithTools([{ name: 'propose_note_changes', args: { title: '会议结论与行动项', document: textToDocument('结论：周五发布。\n行动项：补齐回归用例。'), summary: '整理原始会议内容，不增加负责人' } }]).respond(new AIMessage('已生成待审提案'));
+      return fakeModel().respond(new AIMessage({ content: '', tool_calls: [{ id: randomUUID(), name: 'propose_note_changes', args: { title: '会议结论与行动项', document: textToDocument('结论：周五发布。\n行动项：补齐回归用例。'), summary: '整理原始会议内容，不增加负责人' } }] })).respond(new AIMessage('已生成待审提案'));
     });
     await registerStaticWeb(instance, resolve('apps/web/dist'));
   } });
@@ -57,9 +57,16 @@ test('browser → HTTP → Deep Agents with explicit fake model → Postgres →
   const generate = async () => {
     await page.getByRole('textbox', { name: '发送给 AI 助手' }).fill('整理结论与行动项，不要编造负责人');
     const [response] = await Promise.all([page.waitForResponse(response => /\/api\/conversations(?:\/[^/]+\/messages)?$/.test(new URL(response.url()).pathname) && response.request().method() === 'POST'), page.getByRole('button', { name: '发送消息', exact: true }).click()]);
-    expect(response.status(), await response.text()).toBe(201);
+    expect(response.status()).toBe(200);
+    expect(response.headers()['content-type']).toContain('text/event-stream');
+    expect(await response.text()).toContain('"kind":"turn_end","status":"completed"');
     await expect(page.getByText('待你确认', { exact: true })).toBeVisible();
-    const detail = await response.json() as ConversationDetail;
+    const requestPath = new URL(response.url()).pathname;
+    const conversationId = requestPath.match(/^\/api\/conversations\/([^/]+)\/messages$/)?.[1] ?? (response.request().postDataJSON() as { id: string }).id;
+    const stored = await page.request.get(`${baseURL}/api/conversations/${conversationId}`);
+    expect(stored.status()).toBe(200);
+    const detail = await stored.json() as ConversationDetail;
+    expect(detail.messages.at(-1)?.status).toBe('completed');
     const proposal = detail.messages.at(-1)?.proposal;
     expect(proposal).toBeTruthy();
     return proposal!;

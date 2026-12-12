@@ -27,9 +27,20 @@ export const taskPlanSchema = z.object({
 }).strict().refine(plan => new Set(plan.steps.map(step => step.id)).size === plan.steps.length, 'Duplicate plan step')
   .refine(plan => plan.steps.filter(step => step.status === 'in_progress').length <= 1, 'Only one step may be in progress');
 export type TaskPlan = z.infer<typeof taskPlanSchema>;
-export type TaskExecutionEvent = { kind: 'plan' | 'step' | 'tool' | 'result'; text: string; plan?: TaskPlan; toolName?: string; errorCode?: string };
+export const workerExecutionSchema = z.object({
+  task: z.string().trim().min(1).max(200).optional(),
+  workerId: uuid,
+  status: z.enum(['running', 'completed', 'failed', 'cancelled']),
+  startedAt: z.string().datetime(),
+  finishedAt: z.string().datetime().optional(),
+  summary: z.string().max(2000).optional(),
+  errorCode: z.string().regex(/^[A-Z][A-Z0-9_]{0,79}$/).optional(),
+}).strict();
+export type WorkerExecution = z.infer<typeof workerExecutionSchema>;
+export type BackgroundTaskWorker = WorkerExecution & { requestId: string };
+export type TaskExecutionEvent = { kind: 'plan' | 'step' | 'tool' | 'result'; text: string; plan?: TaskPlan; toolName?: string; errorCode?: string } | { kind: 'worker'; text: string; worker: WorkerExecution; plan?: never; toolName?: never; errorCode?: never };
 export type BackgroundTaskExecutionInput = BackgroundTaskInput & { retry: boolean; executionBudgetMs?: number; originalRequestId?: string; initialPlan?: TaskPlan };
-export type BackgroundTaskEvent = { id: number; kind: string; text: string; createdAt: string; plan?: TaskPlan };
+export type BackgroundTaskEvent = { id: number; kind: string; text: string; createdAt: string; plan?: TaskPlan; worker?: WorkerExecution };
 export type BackgroundTaskFollowup = { id: string; content: string; status: 'queued' | 'running' | 'completed' | 'failed' | 'cancelled'; createdAt: string; error: string | null };
 export type BackgroundTaskStatus = 'queued' | 'running' | 'waiting_approval' | 'waiting_input' | 'completed' | 'failed' | 'cancelled' | 'unknown';
 export type BackgroundTask = {
@@ -40,6 +51,7 @@ export type BackgroundTask = {
   executionOutcome?: 'succeeded' | 'partial' | 'unknown' | 'not_started';
   successfulOperations?: number;
   replyStatus?: 'completed' | 'failed' | 'pending';
+  workers?: BackgroundTaskWorker[];
   plan?: TaskPlan;
   planRequestId?: string;
   input: BackgroundTaskInput;

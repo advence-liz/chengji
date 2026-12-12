@@ -128,6 +128,12 @@ checkpoint 存储按 user/thread/namespace/id 隔离，写入由 run token 与 `
 
 **依据**：`apps/api/src/background-tasks.ts:51–73,116–118,165–193,239–288,394–426`、`packages/core/src/tasks.ts:20–28`。
 
+Worker 子任务在父 task 的 `workers` 中保存有界快照，生命周期事件保存在现有时间线。身份与所属 request 由父执行派生，每个原始/追加请求最多四个 Worker；重复状态幂等，终态不能回退或被迟到结果覆盖。事件达到归档上限时仍更新快照。Worker 结果摘要是所属用户可见的业务内容，不进入无正文诊断。
+
+父取消请求不立即显示 Worker 已停止；实际 abort、执行失败或失去租约的终结路径归并尚未结束的 Worker。批准/澄清暂停不冒充父终态。Worker completed 不改变父进度或成功操作数，不替代最终答复和写入回执。
+
+**依据**：`apps/api/src/background-tasks.ts`、`packages/core/src/tasks.ts`、`apps/web/src/background-tasks.tsx`。
+
 ## 自动恢复只接受可证明安全的干净 checkpoint
 
 | 判据 | 为什么必须满足 |

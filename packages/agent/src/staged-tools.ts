@@ -1,4 +1,5 @@
 import { isAIMessage, isToolMessage, type BaseMessage } from '@langchain/core/messages';
+import { delegationResultSchema } from './delegation-tools.ts';
 import { noteActionSchema, type BusinessResult } from '../../core/src/index.ts';
 
 export function restoredToolState(messages: BaseMessage[]) {
@@ -25,6 +26,9 @@ export function restoredToolState(messages: BaseMessage[]) {
       const previous = staged.workingUpdate as { conditions: Record<string, string | null> } | undefined;
       staged.workingUpdate = { conditions: { ...previous?.conditions, ...patch.conditions }, progress: patch.progress };
       businessResults.push({ tool: call.name, query: call.args, data: { scope: 'conversation' } });
+    } else if (call.name === 'delegate_task') {
+      const result = delegationResultSchema.safeParse(data);
+      if (result.success) businessResults.push(...result.data.reads);
     } else if (call.name !== 'ask_user') {
       if (call.name === 'search_personal_memories' && data && typeof data === 'object' && 'memories' in data) data = { memories: data.memories };
       businessResults.push({ tool: call.name, query: call.args, data });

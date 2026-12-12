@@ -1,11 +1,13 @@
 import { randomUUID } from 'node:crypto';
 import type { BaseChatModel } from '@langchain/core/language_models/chat_models';
-import { isAIMessage, isToolMessage, type BaseMessage } from '@langchain/core/messages';
+import { isAIMessage, isToolMessage, ToolMessage, type BaseMessage } from '@langchain/core/messages';
 import type { StructuredToolInterface } from '@langchain/core/tools';
-import { createAgent } from 'langchain';
+import { createAgent, createMiddleware } from 'langchain';
+import { AsyncLocalStorageProviderSingleton } from '@langchain/core/singletons';
 import { diagnosticMiddleware, type RuntimeObservation } from './runtime-diagnostics.ts';
 import { getCurrentRunTree, traceable } from 'langsmith/traceable';
 import { DomainError } from '../../core/src/index.ts';
+import { agentStreamObservation } from './runtime-stream.ts';
 import { contextBudgetMiddleware,type ContextBudget } from './context-budget.ts';
 
 const timeoutMs = 60_000;
@@ -59,19 +61,48 @@ type AgentInput = RuntimeObservation & {
   signal?: AbortSignal;
   contextBudget?:ContextBudget;
   budgetMs?:number;
+  maxConcurrency?: 1 | 2;
 };
+
+/** Bound actual tools, not Pregel scheduling (SDK bounded fanout can drop pending tasks). */
+export function toolConcurrencyMiddleware(signal: AbortSignal, limit: number) {
+  let active = 0;
+  const queue: (() => void)[] = [];
+  const idle: (() => void)[] = [];
+  const middleware = createMiddleware({ name: 'bounded_tool_execution', wrapToolCall: async (request, handler) => {
+    signal.throwIfAborted();
+    if (active >= limit) {
+      if (queue.length >= 16) return new ToolMessage({ name: request.toolCall.name, tool_call_id: request.toolCall.id ?? '', content: JSON.stringify({ outcome: 'failed', code: 'TOOL_BUSY' }) });
+      await new Promise<void>((resolve, reject) => {
+        const start = () => { signal.removeEventListener('abort', abort); active++; resolve(); };
+        const abort = () => { const index = queue.indexOf(start); if (index !== -1) queue.splice(index, 1); reject(signal.reason); };
+        queue.push(start); signal.addEventListener('abort', abort, { once: true });
+      });
+    } else active++;
+    try { signal.throwIfAborted(); return await handler(request); }
+    finally { active--; queue.shift()?.(); if (active === 0 && queue.length === 0) idle.splice(0).forEach(resolve => resolve()); }
+  } });
+  return Object.assign(middleware, { waitForIdle: () => active === 0 && queue.length === 0 ? Promise.resolve() : new Promise<void>(resolve => idle.push(resolve)) });
+}
 
 // Call only inside bounded() when the caller needs the same signal for tool staging or pre/post work.
 export async function invokeAgent(input: AgentInput & { signal: AbortSignal }, options: { readEphemeralFiles?: boolean; traceName?: string } = {}) {
   const { model, systemPrompt, messages, tools, signal } = input;
-  const result = await traceable(async () => {
+  const concurrency = toolConcurrencyMiddleware(signal, input.maxConcurrency ?? maxConcurrentTasksPerRun);
+  const execute = () => traceable(async () => {
     assertTracingDisabled();
     // The frozen application tool set is authoritative. SDK ephemeral read_file
     // is not private workspace read_file and must never be implicitly added.
-    const agent = createAgent({ model, tools, systemPrompt, middleware: [diagnosticMiddleware(input), contextBudgetMiddleware({systemPrompt,tools,...input.contextBudget})] });
-    // Each model invocation now includes an additional beforeModel graph step.
-    return agent.invoke({ messages }, { signal, recursionLimit: 18, maxConcurrency: maxConcurrentTasksPerRun, configurable: { thread_id: randomUUID() } });
+    const observation = agentStreamObservation(input);
+    const agent = createAgent({ model, tools, systemPrompt, ...(input.agentRole === 'worker' ? { checkpointer: false } : {}), middleware: [diagnosticMiddleware(input), concurrency, ...(input.onStreamEvent ? [observation.middleware] : []), contextBudgetMiddleware({systemPrompt,tools,...input.contextBudget})] });
+    // The SDK itself safely uses one non-streaming model call when a model has no stream implementation.
+    const config = { signal, recursionLimit: 18, configurable: { thread_id: randomUUID() } };
+    try { return input.onStreamEvent ? await observation.consume(await agent.stream({ messages }, { ...config, streamMode: ['messages', 'updates', 'values'] }), messages) : await agent.invoke({ messages }, config); }
+    finally { await concurrency.waitForIdle(); }
   }, { name: options.traceName ?? 'application-agent', tracingEnabled: false })();
+  // A Worker is not a checkpointed subgraph: inherited Pregel send/read state can
+  // prematurely terminate its tool loop. Preserve the explicit parent signal only.
+  const result = await (input.agentRole === 'worker' ? AsyncLocalStorageProviderSingleton.runWithConfig({ signal }, execute) : execute());
   signal.throwIfAborted();
   const lastAiIndex = result.messages.findLastIndex(isAIMessage);
   const directTools = new Set(tools.filter(tool => tool.returnDirect).map(tool => tool.name));
