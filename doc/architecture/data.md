@@ -1,33 +1,45 @@
-# 数据与记忆：保存原始事实，按用途提供有限上下文
+# 数据速览把原始事实与派生状态分开
+
+**笔记、资料原件与业务历史是权威记录；摘要、索引和执行 checkpoint 各自服务特定用途。** 详细数据模型见[资料与检索](../technical/data-and-search.md)，完整记忆/恢复合同见[记忆与恢复](../technical/memory-and-recovery.md)。
 
 [架构总览](README.md) · [应用与宿主](applications.md) · [API 与 Agent](agent-api.md)
 
-笔记和会话由当前工作区持有。**完整历史供人追溯，工作状态供当前对话继续，个人记忆只跨同一用户的笔记会话。** 三者不能用同一个「记忆」概念替代。
+## 三层记忆与执行 checkpoint 分工不同
 
-## 三类会话数据的读取范围不同
+![历史、短期工作状态与个人 Store 的读取边界](diagrams/memory.svg)
 
-![三类会话数据：业务归档提供显示和上下文整理来源；工作 checkpoint 提供短期上下文；个人 Store 按用户按需检索](diagrams/memory.svg)
+*历史长不等于模型每轮收到全文，记忆建议也不等于已经写入个人 Store。*
 
-*历史长不等于模型每轮收到全文；记忆建议也不等于已写入个人 Store。*
-
-| 数据 | 行为 | 核对入口 |
+| 对象 | 权威用途 | 不能保证 |
 | --- | --- | --- |
-| 短期工作状态 | 按会话保存最近 5 个已完成回合和更早内容的滚动摘要，并保存工作进度等上下文。摘要有损，不能据此还原消息全文 | [Agent 上下文](../../packages/agent/src/index.ts) · [working-state 路由](../../apps/api/src/conversation-routes.ts) |
-| 原始业务归档 | 记录用户/助手消息及业务结果等；会话列表、单条详情、消息归档分开读取。列表按更新时间及 ID 排序，列表和归档提供分页；不等于完整模型 token、调用 trace 或推理日志 | [会话存储](../../apps/api/src/conversation-store.ts) · [会话历史 UI](../../apps/web/src/assistant.tsx) |
-| 长期个人记忆 | 按 `user_id` 隔离；用户手工管理或明确确认 Agent 建议后才写入。每用户最多 100 条，Agent 按需检索，每轮最多 3 次、每次最多 5 条。命中键值随 `businessResults` 入档，也可能进入回复或后续摘要；删除 Store 条目阻止后续检索命中，不清除已保存的归档、回复、checkpoint 或摘要副本。不是团队/跨 Agent 内存，Triage 不接入 | [个人 Store](../../apps/api/src/personal-memory.ts) · [会话记忆测试](../../apps/api/src/conversation-memory.test.ts) |
+| 短期工作状态 | 当前会话条件、进度、近期完成回合与更早滚动摘要 | 有损摘要不能还原完整原始消息 |
+| 完整业务历史 | 原始消息、提案、操作结果与分页回看 | 不是每轮全量模型上下文或完整推理日志 |
+| 长期个人 Store | 同一用户跨会话，手工管理或确认建议后保存 | 不是团队共享记忆；删除不擦除既有历史和摘要副本 |
+| 执行 checkpoint | LangGraph 执行位置、工具消息和 interrupt | 不是第四层个人记忆，也不等于任意中断可安全重放 |
 
-## 服务端与 Desktop 拥有独立数据实例，不相互同步
+主要源码：`packages/agent/src/index.ts`、`apps/api/src/conversation-store.ts`、`personal-memory.ts`、`agent-checkpoints.ts`。
 
-| 对象 | 服务端模式 | Desktop 默认本机模式 |
+## 服务端与本机拥有独立存储实例
+
+| 对象 | 服务端 | Desktop 默认本机 |
 | --- | --- | --- |
-| 笔记、版本、目录、会话与记忆 | PostgreSQL，API 用认证身份访问 | 当前 Electron profile 的 `workspace/postgres/`；PGlite，API 用本机身份 |
-| 应用附件 | API 数据目录下的 `assets/`；数据库保存元数据，API 校验归属 | `workspace/assets/`，由本机 API 管理 |
-| 模型凭证、外部目录与原文件历史 | 服务的模型环境独立配置 | 模型密钥可走系统钥匙串，原文件授权及历史按宿主管理，不是 workspace 业务数据 |
+| 笔记、版本、目录、会话与记忆 | PostgreSQL，认证身份访问 | profile 下 PGlite，本机身份访问 |
+| 附件与资料原件 | 私有对象目录，SQL 保存元数据和归属 | workspace 的 assets/library 与数据库 |
+| 模型密钥、目录授权和原文件历史 | 独立运行环境配置 | profile 钥匙串和宿主管理，不属于 workspace 迁移内容 |
 
-[PGlite 本机启动](../../apps/desktop/src/runtime.ts) 先等 `waitReady`，再建单连接池；事务使用已借出的 client，不在事务里重复借连接。这样可以复用 PostgreSQL 语义和服务端 API 组合，而无需另装数据库服务；这不是将本地数据接到服务端 PostgreSQL。Desktop 迁移使用关闭的 profile，恢复到新目标，不包含钥匙串、登录 Cookie、授权或原文件历史。服务端备份使用另一套格式，具体见[迁移操作](../development.md#业务数据迁移只写新目标)。
+PGlite 先等 ready，再建单连接池；事务复用已借出的 client，避免重新借连接死锁。两端复用 PostgreSQL 语义与业务 API，不自动同步数据。源码：`apps/desktop/src/runtime.ts`。
 
-## 正文改写、Agent 追加、磁盘原件是三种不同的写入合同
+## 版本写入与原文件替换采用不同合同
 
-- **普通笔记保存与接受改写建议。** [NotesStore](../../apps/api/src/store.ts) 在事务内验证归属和 `baseRevision`，保存新正文及版本；过期建议或已变化的 revision 不覆盖当前值。冲突应先重新加载并核对内容。
-- **会话追加和撤回。** [ConversationStore](../../apps/api/src/conversation-store.ts) 锁住固定关联的笔记，把新块追加到当前正文；撤回只移除可确认属于该次追加的块。前缀被编辑或版本无法核对时拒绝，不回滚成旧文档，也不删掉后续追加。提交原子性见[回合流程](agent-api.md)。
-- **授权原文件。** [LocalFileWorkspace](../../packages/local-files/src/index.ts) 把读、预览、接受/拒绝分开；接受时校验路径、文件身份与内容，备份再写，无法确认上次中断写入状态时拒绝。恢复通过反向提案，当前文件必须仍匹配已接受的结果。这不是数据库笔记的版本恢复。
+- 普通笔记保存验证所有权与 `baseRevision`，保存新正文和版本；冲突不静默覆盖。
+- 资料文件保留不可变原件对象与版本，解析与索引是独立派生状态；恢复旧版本产生新 revision。
+- 关联笔记追加/撤回只处理可核对的目标块，无法确认原文或归属时拒绝，不回滚整篇到旧文档。
+- 磁盘原文件依赖授权根、路径/身份/hash 校验、备份与确认替换；应用锁不提供所有外部程序都遵守的原子 CAS。
+
+源码：`apps/api/src/store.ts`、`library.ts`、`conversation-store.ts`、`packages/local-files/src/index.ts`。所有权、批准与并发保证见[安全方案](../technical/security-and-credentials.md)。
+
+## 备份范围取决于格式，不取决于“导出”按钮名称
+
+单篇 JSON、资料快照、完整 Desktop workspace、服务端数据库备份是不同格式。Desktop 只备份关闭 profile，并恢复到新目标；密钥、Cookie、原文件授权与 file-history 不随业务数据迁移。校验和用于防损坏，不证明来源可信。
+
+操作与限制见[备份手册](../guide/backup-and-troubleshooting.md)与[研发迁移指南](../development.md#业务数据迁移只写新目标)。

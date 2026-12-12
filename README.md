@@ -2,7 +2,9 @@
 
 **记录旅行安排、会议内容和日常想法，让 AI 在笔记旁帮你整理。Mac 桌面版直接在本机使用，不需要自己搭服务器。**
 
-[下载并开始使用](#下载-mac-版即可开始记笔记) · [开启 AI](#配置自己的-deepseek-key-即可使用-ai) · [常见问题](#开始使用前你可能还想知道) · [研发文档](doc/development.md)
+[下载并开始使用](#下载-mac-版即可开始记笔记) · [开启 AI](#配置自己的-deepseek-key-即可使用-ai) · [完整使用手册](doc/guide/index.md) · [全面技术方案](doc/technical/index.md) · [研发文档](doc/development.md)
+
+文档站保持私有：在源码环境运行 `pnpm docs:dev` 阅读，`pnpm docs:build` 生成可独立部署的静态文档。不自动开启公开 GitHub Pages。
 
 ![澄记桌面界面：左侧管理笔记，中间编辑正文，右侧与 AI 对话并将新安排追加到笔记](doc/images/desktop-workspace.png)
 

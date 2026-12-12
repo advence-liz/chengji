@@ -1,37 +1,34 @@
-# AI Notes 技术架构
+# 架构速览把业务、客户端和执行边界分开
 
-AI Notes 复用 **API 业务规则、数据契约和 Agent 执行骨架**，而不是让每个客户端重新实现一套。Web、Mobile 接服务端；Desktop 默认在本机运行同一套 API；CLI 则专门处理授权目录里的原文件。本文描述当前实现，不是功能路线图。
+**澄记复用 API 业务规则、数据契约和受控 Agent 骨架；客户端各自管理交互和宿主能力。** 详细技术合同统一在[技术方案总览](../technical/index.md)，本页只提供分层导航。
 
-| 从哪里读 | 能回答什么 |
+| 先回答的问题 | 阅读入口 |
 | --- | --- |
-| [应用与宿主](applications.md) | 各端如何启动、编辑、保存和恢复；哪些能力没有跨端复用。 |
-| [API 与 Agent](agent-api.md) | 两个 Agent 如何接入，权限、超时、重试和写入由谁负责。 |
-| [数据与记忆](data.md) | 笔记、附件、历史与记忆存在哪，如何防覆盖、怎么迁移。 |
+| 系统由哪些模块组成，为什么分层？ | [总体技术方案](../technical/overview.md) |
+| 四端如何运行，数据存在哪里？ | [应用与宿主速览](applications.md) · [客户端详细方案](../technical/clients.md) |
+| Agent 如何注册能力、执行并提交结果？ | [API 与 Agent 速览](agent-api.md) · [运行时方案](../technical/agent-runtime.md) |
+| 资料、版本、索引与成果来源怎样关联？ | [资料与检索](../technical/data-and-search.md) |
+| 记忆、任务和执行 checkpoint 如何分工？ | [数据与记忆速览](data.md) · [记忆与恢复](../technical/memory-and-recovery.md) |
+| 权限、批准和原文件冲突如何限制写入？ | [安全方案](../technical/security-and-credentials.md) |
 
-## 记忆边界与个人服务端能力各有独立说明
+## 服务端和桌面运行同一套规则，但不是同一份数据
 
-- [三层记忆与执行状态](memory-layers.html)：解释短期记忆、长期记忆、会话历史与执行 checkpoint 的关系。
-- [个人资料与助手能力](personal-capabilities.html)：说明本产品的资料管理、受控助手、运行配置与客户端边界，不保存需求对照或开发阶段记录。
+![分层架构：Web 和 Mobile 经 HTTP 到服务端；Desktop 经本机桥接到嵌入式 API；CLI 走独立原文件路径](diagrams/layers.svg)
 
-## 同一套业务规则由服务端与桌面本机分别运行
+*API 两条路径复用代码，不复用进程或数据实例；磁盘原文件路径不经过笔记 API。*
 
-![分层架构：Web 和 Mobile 经 HTTP 到服务端；Desktop 经本机桥接到嵌入式 API；CLI 走独立的原文件工作区](diagrams/layers.svg)
-
-*两条 API 路径复用代码，不复用进程或数据实例；第三条原文件路径不经过笔记 API。*
-
-| 层 | 负责什么 | 从哪里改 |
+| 层 | 职责 | 源码位置 |
 | --- | --- | --- |
-| 交互 | 工作台、编辑与会话；宿主各自负责登录、原生交互或命令解析 | [Web](../../apps/web/src) · [Mobile](../../apps/mobile) · [Desktop](../../apps/desktop/src) · [CLI](../../apps/cli/src) |
-| 业务边界 | Fastify 注册模块，校验输入和用户身份，管理模型许可，持有数据库事务 | [服务端入口](../../apps/api/src/main.ts) · [API 组装](../../apps/api/src/app.ts) |
-| 可复用能力 | Zod 数据契约；LangChain / LangGraph 执行封装；授权原文件操作 | [core](../../packages/core/src) · [agent](../../packages/agent/src) · [local-files](../../packages/local-files/src) |
-| 基础设施 | 服务端 PostgreSQL、桌面嵌入式 PGlite；附件文件和可配置的模型服务 | [桌面本机 runtime](../../apps/desktop/src/runtime.ts) · [模型工厂](../../packages/agent/src/model.ts) · [数据归属](data.md) |
+| 交互 | 工作台、编辑、资料与会话；宿主处理登录和原生能力 | `apps/web/src`、`apps/mobile`、`apps/desktop/src`、`apps/cli/src` |
+| 业务边界 | Fastify 注册模块、校验身份与输入、管理事务和模型许可 | `apps/api/src/main.ts`、`apps/api/src/app.ts` |
+| 可复用能力 | Zod 数据契约、LangChain/LangGraph 封装、授权原文件工作区 | `packages/core`、`packages/agent`、`packages/local-files` |
+| 存储与运行 | 服务端 PostgreSQL、本机 PGlite、私有对象目录和可选模型 | `apps/desktop/src/runtime.ts`、`packages/agent/src/model.ts` |
 
-## 复用到哪里，取决于业务是否需要副作用
+## 复用执行器不等于复用所有权限
 
-- **新增简单 Agent：**参考请求分类，单独定义输入输出与工具，不为它引入笔记、历史或记忆。
-- **新增能写数据的 Agent：**先决定谁有权写、哪些步骤要确认、失败能否重试，再确定是否复用笔记会话的持久化；通用执行器不替业务作这些决定。
-- **没有承诺的能力：**没有 Desktop 本机与服务端的自动同步、跨用户/跨 Agent 的共享记忆、分布式 Agent 调度或 Mobile 与 Web 的功能等价。开源 SDK 提供执行原语，不提供这些产品保证。
+- 新增简单分类 Agent，先定义输入输出与明确工具，不继承笔记、历史或记忆。
+- 新增写入能力，先定义所有权、资料范围、批准、revision、幂等和失败对账，再决定持久化路径。
+- 后台任务已有共享数据库的跨实例认领、限并发与保守恢复；不提供任意 Agent 集群/委派。
+- 不承诺 Desktop 与服务端自动同步、跨用户共享记忆或 Mobile 与 Web 功能等价。
 
-## 不同门禁回答不同的问题
-
-[研发与维护指南](../development.md)保存运行、测试、打包、迁移操作；[验证目录](../../scripts/verify.ts)定义哪些流程能自动跑、哪些有设备或配置前提。本文的行为说明以链接源码为依据；浏览器用例与合成模型能验证 UI 和契约，不能证明真实模型质量；设备检查、下载产物检查和 CI 构建也不能互相替代。
+运行与验收见[研发指南](../development.md)与[工程方案](../technical/engineering-and-operations.md)。既有独立 HTML 图文文件 `memory-layers.html`、`personal-capabilities.html` 保留在本目录，静态文档站的详细机制以技术章节为准，不把源码文件路径当作站点页面。

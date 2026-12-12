@@ -25,6 +25,9 @@
     "typecheck": "tsc --noEmit",
     "lint": "eslint .",
     "build": "vite build --config apps/web/vite.config.ts",
+    "docs:build": "vitepress build doc",
+    "docs:dev": "vitepress dev doc --host 127.0.0.1",
+    "docs:preview": "vitepress preview doc --host 127.0.0.1",
     "cli": "tsx apps/cli/src/main.ts",
     "desktop": "tsx apps/desktop/src/launch.ts",
     "desktop:build": "tsx apps/desktop/src/launch.ts --build-only",
@@ -103,10 +106,13 @@
     "esbuild": "^0.28.2",
     "eslint": "^9.39.0",
     "globals": "^16.5.0",
+    "mermaid": "11.12.2",
     "tsx": "^4.20.6",
     "typescript": "^5.9.3",
     "typescript-eslint": "^8.46.0",
     "vite": "^7.2.0",
+    "vitepress": "1.6.4",
+    "vitepress-plugin-mermaid": "2.0.17",
     "vitest": "^4.0.0",
     "yaml": "2.8.3"
   }

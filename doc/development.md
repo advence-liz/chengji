@@ -1,6 +1,6 @@
 # 研发与维护指南
 
-**本文面向研发和维护者：先重建环境并运行非付费验证，再分别验收真实界面、模型调用和下载产物。** 普通用户从 [README 快速使用指南](../README.md) 开始。
+**本文面向研发和维护者：先重建环境并运行非付费验证，再分别验收真实界面、模型调用和下载产物。** 普通用户从 [快速开始](guide/quick-start.md)和[完整使用手册](guide/index.md)开始。全面实现说明见[技术方案](technical/index.md)。
 
 [启动开发环境](#开发环境按-lockfile-重建) · [架构与边界](#技术架构与运行指南分开维护) · [测试打包](#自动验证通过后才构建分发包) · [下载验包](#下载产物必须核来源再实际运行) · [数据迁移](#业务数据迁移只写新目标)
 
@@ -46,8 +46,8 @@ flowchart TB
 
 *自动打包不创建正式 Release，也不部署网站；失败会阻止下游产物构建。触发器与门禁的权威来源是工作流，不是历史测试报告。*
 
-- [`package.yml`](../.github/workflows/package.yml)：推送 `main` 自动触发，也支持 `v*` 标签和手动触发。生成 macOS 双架构应用、Web 静态归档和完整 Linux amd64 API/Web Docker 镜像。
-- [`verify.yml`](../.github/workflows/verify.yml)：PR 独立验证，打包时复用同一验证链，不在普通 main 推送上重复启动。
+- `package.yml`（`.github/workflows/package.yml`）：推送 `main` 自动触发，也支持 `v*` 标签和手动触发。生成 macOS 双架构应用、Web 静态归档和完整 Linux amd64 API/Web Docker 镜像。
+- `verify.yml`（`.github/workflows/verify.yml`）：PR 独立验证，打包时复用同一验证链，不在普通 main 推送上重复启动。
 - 非付费验证包括根目录和 Mobile 测试、类型检查、lint、隔离浏览器旅程；另有真正从零安装的隔离环境回归与固定版本 CLI 探针。
 - 两个 Mac runner 均运行实际 `.app`，通过独立空间、原文件安全、合成钥匙串保存 / 重启 / 移除、离线迁移后才归档。
 - CI 不调用付费模型，不接收个人模型 Key。真实模型、设备界面、Apple 签名 / 公证、正式自动升级和移动签名分发需分别验收。
@@ -64,7 +64,7 @@ pnpm package:web
 
 `pnpm verify` 串行运行全量非付费检查，输出本轮 `report.json` 路径。需要本地 PostgreSQL 与已安装的测试浏览器；不能替代真实设备和模型验收。
 
-新机隔离入口是 [`clean-room.Dockerfile`](../scripts/clean-room.Dockerfile)，无缓存构建后运行，不挂宿主 HOME、凭证、依赖、Docker socket 或业务数据。容器内使用测试数据库和 Compose 配置解析工具，串行 bootstrap、doctor、verify；不启动嵌套 Docker daemon。CI 保存日志与报告，不把存在 workflow 视为仓库保护规则已生效。
+新机隔离入口是 `scripts/clean-room.Dockerfile`，无缓存构建后运行，不挂宿主 HOME、凭证、依赖、Docker socket 或业务数据。容器内使用测试数据库和 Compose 配置解析工具，串行 bootstrap、doctor、verify；不启动嵌套 Docker daemon。CI 保存日志与报告，不把存在 workflow 视为仓库保护规则已生效。
 
 修改知识入口后，用固定版本执行上下文探针：
 
@@ -91,7 +91,7 @@ python3 -I scripts/artifact-acceptance/pipeline.py \
 
 x64 包在 arm64 主机上经 Rosetta 运行、Linux amd64 镜像经 Docker 模拟运行时，报告必须明确，不能宣称 Intel / Linux 物理真机验收。未签名应用的运行测试也不证明正式安装、Gatekeeper 和分发已通过。
 
-桌面旅程入口为 [`standalone.smoke.ts`](../apps/desktop/src/standalone.smoke.ts)，所有模式使用独立测试 profile：
+桌面旅程入口为 `apps/desktop/src/standalone.smoke.ts`，所有模式使用独立测试 profile：
 
 | 模式 | 证据范围 |
 | --- | --- |
@@ -100,7 +100,7 @@ x64 包在 arm64 主机上经 Rosetta 运行、Linux amd64 镜像经 Docker 模�
 | `--keychain-model` | 授权真实 Key 经设置页保存，不注入应用环境 Key；重启调用模型后移除，再重启停用，finally 核实清理 |
 | `--append` | 单独授权的真实 DeepSeek 追加 / 自然语言撤回验收 |
 
-模型测试必须显式授权，Key 不进 argv、报告或普通文件；不无目的重复成功的付费回合。具体维护流程集中在 [维护 skill](../.claude/skills/ai-notes-maintain/SKILL.md)。
+模型测试必须显式授权，Key 不进 argv、报告或普通文件；不无目的重复成功的付费回合。具体维护流程集中在 维护 skill（`.claude/skills/ai-notes-maintain/SKILL.md`）。
 
 ## 业务数据迁移只写新目标
 
@@ -126,4 +126,4 @@ pnpm desktop:data restore \
 
 校验和用于检测损坏，**不提供来源认证**；只恢复可信备份。备份包含私人内容，不提交或上传公共服务。服务端 PostgreSQL 的 `pnpm backup` / `pnpm restore` 是另一套格式，不能混用。
 
-开发原则见 [`CLAUDE.md`](../CLAUDE.md)：有效失败测试在实现前，先查根因，完成前运行受影响测试、类型检查和 lint；普通用户说明留在 README，研发问题在本目录维护。
+开发原则见 `CLAUDE.md`：有效失败测试在实现前，先查根因，完成前运行受影响测试、类型检查和 lint；普通用户说明留在 README，研发问题在本目录维护。
