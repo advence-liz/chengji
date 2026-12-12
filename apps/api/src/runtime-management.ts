@@ -1,0 +1,68 @@
+import { randomUUID } from 'node:crypto';
+import type { Pool,PoolClient,QueryConfig } from 'pg';
+import type { FastifyInstance,FastifyRequest } from 'fastify';
+import { z } from 'zod';
+import { DomainError } from '../../../packages/core/src/index.ts';
+import { ToolRegistry } from '../../../packages/agent/src/tool-registry.ts';
+import { PromptCatalog,type PromptDefinition } from '../../../packages/agent/src/prompt-catalog.ts';
+import type { RuntimeObservation } from '../../../packages/agent/src/runtime-diagnostics.ts';
+import { transaction } from './store.ts';
+import { runtimeConfigSchema, defaultRuntimeConfig, type RuntimeConfig, type RuntimeSnapshot } from '../../../packages/agent/src/runtime-config.ts';
+export { runtimeConfigSchema, defaultRuntimeConfig, type RuntimeConfig, type RuntimeSnapshot } from '../../../packages/agent/src/runtime-config.ts';
+const names=z.array(z.string().regex(/^[a-z][a-z0-9_]{0,79}$/)).max(100).refine(v=>new Set(v).size===v.length);
+const updateSchema=z.object({config:runtimeConfigSchema.optional(),disabledTools:names.optional(),prompts:z.record(z.string().max(80),z.string().max(60_000)).optional()}).strict();
+export const diagnosticSchema=z.object({requestId:z.string().uuid(),runId:z.string().uuid().nullable().optional(),toolName:z.string().regex(/^[a-z][a-z0-9_]{0,79}$/).nullable().optional(),toolCallId:z.string().regex(/^[a-zA-Z0-9_-]{1,128}$/).nullable().optional(),stage:z.enum(['request','context','model','tool','commit','run']),durationMs:z.number().int().min(0).max(86_400_000).nullable().optional(),errorCode:z.string().regex(/^[A-Z][A-Z0-9_]{0,79}$/).nullable().optional(),model:runtimeConfigSchema.shape.model.nullable().optional(),modelSource:z.enum(['configured','unknown']).nullable().optional(),observedModel:runtimeConfigSchema.shape.model.nullable().optional(),availableTools:names.nullable().optional(),configVersion:z.number().int().min(0).nullable().optional(),inputTokens:z.number().int().min(0).max(10_000_000).nullable().optional(),outputTokens:z.number().int().min(0).max(10_000_000).nullable().optional()}).strict();
+export type RuntimeDiagnostic=z.infer<typeof diagnosticSchema>;
+export async function migrateRuntimeManagement(pool:Pool) { await pool.query(`CREATE TABLE IF NOT EXISTS runtime_versions(user_id text NOT NULL,version integer NOT NULL,config jsonb NOT NULL,disabled_tools jsonb NOT NULL,prompts jsonb NOT NULL,created_at timestamptz NOT NULL DEFAULT now(),PRIMARY KEY(user_id,version)); CREATE TABLE IF NOT EXISTS runtime_active(user_id text PRIMARY KEY,version integer NOT NULL); CREATE TABLE IF NOT EXISTS runtime_diagnostics(id uuid PRIMARY KEY,user_id text NOT NULL,request_id uuid NOT NULL,run_id uuid,tool_name text,stage text NOT NULL,duration_ms integer,error_code text,model text,config_version integer,input_tokens integer,output_tokens integer,created_at timestamptz NOT NULL DEFAULT now()); ALTER TABLE runtime_diagnostics ADD COLUMN IF NOT EXISTS tool_call_id text; ALTER TABLE runtime_diagnostics ADD COLUMN IF NOT EXISTS model_source text; ALTER TABLE runtime_diagnostics ADD COLUMN IF NOT EXISTS observed_model text; ALTER TABLE runtime_diagnostics ADD COLUMN IF NOT EXISTS available_tools jsonb; CREATE INDEX IF NOT EXISTS runtime_diagnostics_user_request ON runtime_diagnostics(user_id,request_id,created_at,id);`); }
+export class RuntimeManagementStore {
+ readonly prompts:PromptCatalog;
+ readonly defaults:RuntimeConfig;
+ constructor(readonly pool:Pool,readonly tools:ToolRegistry,definitions:PromptDefinition[],defaults:RuntimeConfig=defaultRuntimeConfig) {this.prompts=new PromptCatalog(definitions);this.defaults=runtimeConfigSchema.parse(defaults);}
+ private map(row:Record<string,unknown>):RuntimeSnapshot {const disabledTools=names.parse(row.disabled_tools);this.tools.available({allowWrites:true,disabledTools});return {version:Number(row.version),config:runtimeConfigSchema.parse(row.config),disabledTools,prompts:this.prompts.snapshot(Number(row.version),row.prompts as Record<string,string>)};}
+ async snapshot(userId:string):Promise<RuntimeSnapshot> {
+   const result=await this.pool.query('SELECT v.* FROM runtime_versions v JOIN runtime_active a ON a.user_id=v.user_id AND a.version=v.version WHERE v.user_id=$1',[userId]);
+   if(result.rowCount) return this.map(result.rows[0]);
+   return {version:0,config:{...this.defaults},disabledTools:[],prompts:this.prompts.snapshot()};
+ }
+ private async write(client:PoolClient,userId:string,baseVersion:number,input:z.infer<typeof updateSchema>):Promise<RuntimeSnapshot> {
+   await client.query("SELECT pg_advisory_xact_lock(hashtext('ai-notes:runtime'),hashtext($1))",[userId]);
+   const current=await client.query('SELECT v.* FROM runtime_versions v JOIN runtime_active a ON a.user_id=v.user_id AND a.version=v.version WHERE v.user_id=$1',[userId]);
+   const previous=current.rowCount?this.map(current.rows[0]):{version:0,config:this.defaults,disabledTools:[],prompts:this.prompts.snapshot()};
+   if(previous.version!==baseVersion) throw new DomainError('RUNTIME_VERSION_CONFLICT','运行配置已更新，请重新加载',409);
+   const config=input.config??previous.config;
+   const disabledTools=input.disabledTools??previous.disabledTools;
+   this.tools.available({allowWrites:true,disabledTools});
+   const templates={...previous.prompts.templates,...input.prompts};this.prompts.validate(templates);
+   const maximum=await client.query('SELECT coalesce(max(version),0)::int AS version FROM runtime_versions WHERE user_id=$1',[userId]);
+   if(Number(maximum.rows[0].version)>=1000) throw new DomainError('RUNTIME_VERSION_LIMIT','运行配置版本上限已到',409);
+   const version=Number(maximum.rows[0].version)+1;
+   await client.query('INSERT INTO runtime_versions(user_id,version,config,disabled_tools,prompts) VALUES($1,$2,$3,$4,$5)',[userId,version,JSON.stringify(config),JSON.stringify(disabledTools),JSON.stringify(templates)]);
+   await client.query('INSERT INTO runtime_active(user_id,version) VALUES($1,$2) ON CONFLICT(user_id) DO UPDATE SET version=excluded.version',[userId,version]);
+   return {version,config,disabledTools,prompts:this.prompts.snapshot(version,templates)};
+ }
+ async activate(userId:string,baseVersion:number,input:{config?:RuntimeConfig;disabledTools?:string[];prompts?:Record<string,string>}):Promise<RuntimeSnapshot>{return transaction(this.pool,client=>this.write(client,userId,baseVersion,updateSchema.parse(input)));}
+ async restore(userId:string,baseVersion:number,version:number):Promise<RuntimeSnapshot>{
+   if(!Number.isSafeInteger(version)||version<1) throw new DomainError('INVALID_RUNTIME_VERSION','运行配置版本无效');
+   return transaction(this.pool,async client=>{const source=await client.query('SELECT * FROM runtime_versions WHERE user_id=$1 AND version=$2',[userId,version]);if(!source.rowCount) throw new DomainError('NOT_FOUND','运行配置版本不存在',404);const target=this.map(source.rows[0]);return this.write(client,userId,baseVersion,{config:target.config,disabledTools:target.disabledTools,prompts:target.prompts.templates});});
+ }
+ async history(userId:string):Promise<unknown[]> {const result=await this.pool.query('SELECT version,config,disabled_tools,prompts,created_at FROM runtime_versions WHERE user_id=$1 ORDER BY version DESC LIMIT 100',[userId]);return result.rows.map(row=>({...this.map(row),createdAt:row.created_at}));}
+ assertCompatible(snapshot:RuntimeSnapshot,current:RuntimeSnapshot):void {if(snapshot.config.provider!==current.config.provider||snapshot.config.model!==current.config.model) throw new DomainError('RUNTIME_CONFIG_INCOMPATIBLE','任务绑定的模型与当前模型不兼容，请恢复原模型配置后继续',409);}
+ observation(userId:string,requestId:string,snapshot:RuntimeSnapshot,runId?:string):RuntimeObservation {
+   return {effectiveModel:snapshot.config.model,configVersion:snapshot.version,onDiagnostic:async event=>{try {await this.recordDiagnostic(userId,{requestId,runId,...event});}catch {/* Local diagnostics cannot change a completed operation. */}}};
+ }
+ async recordDiagnostic(userId:string,input:RuntimeDiagnostic):Promise<void> {const d=diagnosticSchema.parse(input);if(d.availableTools?.some(name=>!this.tools.list().some(tool=>tool.name===name))) throw new DomainError('UNKNOWN_TOOL','诊断工具集包含未注册工具');if(d.toolName&&!this.tools.list().some(tool=>tool.name===d.toolName)) throw new DomainError('UNKNOWN_TOOL','诊断工具未注册');await transaction(this.pool,async client=>{await client.query("SELECT pg_advisory_xact_lock(hashtext('ai-notes:diagnostics'),hashtext($1))",[userId]);await client.query('INSERT INTO runtime_diagnostics(id,user_id,request_id,run_id,tool_name,stage,duration_ms,error_code,model,config_version,input_tokens,output_tokens,tool_call_id,model_source,observed_model,available_tools) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)',[randomUUID(),userId,d.requestId,d.runId??null,d.toolName??null,d.stage,d.durationMs??null,d.errorCode??null,d.model??null,d.configVersion??null,d.inputTokens??null,d.outputTokens??null,d.toolCallId??null,d.modelSource??null,d.observedModel??null,d.availableTools===undefined||d.availableTools===null?null:JSON.stringify(d.availableTools)]);await client.query('DELETE FROM runtime_diagnostics WHERE user_id=$1 AND id IN (SELECT id FROM runtime_diagnostics WHERE user_id=$1 ORDER BY created_at DESC,id DESC OFFSET 1000)',[userId]);});}
+ async diagnostics(userId:string,{requestId,runId,limit=100}:{requestId?:string;runId?:string;limit?:number}={}) {const rows=await this.pool.query('SELECT id,request_id AS "requestId",run_id AS "runId",tool_name AS "toolName",tool_call_id AS "toolCallId",model_source AS "modelSource",observed_model AS "observedModel",available_tools AS "availableTools",stage,duration_ms AS "durationMs",error_code AS "errorCode",model,config_version AS "configVersion",input_tokens AS "inputTokens",output_tokens AS "outputTokens",created_at AS "createdAt" FROM runtime_diagnostics WHERE user_id=$1 AND ($2::uuid IS NULL OR request_id=$2) AND ($3::uuid IS NULL OR run_id=$3) ORDER BY created_at DESC,id DESC LIMIT $4',[userId,requestId??null,runId??null,Math.min(100,Math.max(1,limit))]);return rows.rows.map(row=>({...row,usageKnown:row.inputTokens!==null&&row.outputTokens!==null}));}
+}
+export function registerRuntimeManagement(app:FastifyInstance,services:{pool:Pool;requireUser(request:FastifyRequest):Promise<string>;toolRegistry:ToolRegistry;promptDefinitions:PromptDefinition[];defaults?:RuntimeConfig;workerReady?:()=>boolean}) {
+ const store=new RuntimeManagementStore(services.pool,services.toolRegistry,services.promptDefinitions,services.defaults);
+ app.get('/api/runtime',async request=>store.snapshot(await services.requireUser(request)));
+ app.get('/api/runtime/tools',async request=>{const userId=await services.requireUser(request);const {allowWrites}=z.object({allowWrites:z.enum(['0','1']).default('0')}).strict().parse(request.query);const snapshot=await store.snapshot(userId);return {catalogScope:'supported',notice:'目录为本应用支持的工具；每轮最终可用工具以模型诊断 availableTools 为准，目录开关不授予能力。',items:services.toolRegistry.metadata({disabledTools:snapshot.disabledTools,allowWrites:allowWrites==='1'}),version:snapshot.version};});
+ app.patch('/api/runtime',async request=>{const userId=await services.requireUser(request);const {baseVersion,...input}=updateSchema.extend({baseVersion:z.number().int().min(0)}).parse(request.body);return store.activate(userId,baseVersion,input);});
+ app.get('/api/runtime/versions',async request=>({items:await store.history(await services.requireUser(request))}));
+ app.post('/api/runtime/restore',async request=>{const userId=await services.requireUser(request);const {baseVersion,version}=z.object({baseVersion:z.number().int().min(0),version:z.number().int().positive()}).strict().parse(request.body);return store.restore(userId,baseVersion,version);});
+ app.get('/api/runtime/prompts',async request=>{const snapshot=await store.snapshot(await services.requireUser(request));return {items:store.prompts.definitions.map(({protectedPrefix,...definition})=>({...definition,template:snapshot.prompts.templates[definition.name],safetyProtected:Boolean(protectedPrefix)})),version:snapshot.version};});
+ app.post('/api/runtime/prompts/preview',async request=>{const snapshot=await store.snapshot(await services.requireUser(request));const {name,template}=z.object({name:z.string().max(80),template:z.string().max(60_000).optional()}).strict().parse(request.body);const definition=store.prompts.definitions.find(d=>d.name===name);if(!definition) throw new DomainError('UNKNOWN_PROMPT','提示词未注册');const pinned=template===undefined?snapshot.prompts:store.prompts.snapshot(snapshot.version,{...snapshot.prompts.templates,[name]:template});return {version:pinned.version,text:store.prompts.render(pinned,name,Object.fromEntries(definition.variables.map(variable=>[variable,`[synthetic ${variable}]`]))),synthetic:true};});
+ app.get('/api/runtime/diagnostics',async request=>{const userId=await services.requireUser(request);const query=z.object({requestId:z.string().uuid().optional(),runId:z.string().uuid().optional(),limit:z.coerce.number().int().min(1).max(100).default(100)}).strict().parse(request.query);return {items:await store.diagnostics(userId,query),notice:'诊断不含正文、密钥或凭据；未知用量为 null'};});
+ app.get('/api/readiness',async(_request,reply)=>{let database=false;try{const probe:QueryConfig&{query_timeout:number}={text:'SELECT 1',query_timeout:2000};await services.pool.query(probe);database=true;}catch{database=false;}let worker=false;try{worker=services.workerReady?.()??false;}catch{worker=false;}const ready=database&&worker;return reply.code(ready?200:503).send({status:ready?'ready':'not-ready',database,worker});});
+ return store;
+}

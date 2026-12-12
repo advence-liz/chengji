@@ -1,0 +1,86 @@
+name: Non-paid verification
+on:
+  pull_request:
+  workflow_dispatch:
+  workflow_call:
+permissions:
+  contents: read
+concurrency:
+  group: verify-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_DB: ainotes
+          POSTGRES_USER: postgres
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports:
+          - 55439:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d ainotes"
+          --health-interval 3s
+          --health-timeout 3s
+          --health-retries 20
+    env:
+      AI_NOTES_ENABLE_MODEL: "0"
+      AI_NOTES_TEST_DATABASE_URL: postgres://postgres@127.0.0.1:55439/ainotes
+      AI_NOTES_TEST_BROWSER: chrome
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: pnpm/action-setup@f40ffcd9367d9f12939873eb1018b921a783ffaa
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: "24"
+          cache: pnpm
+          cache-dependency-path: |
+            pnpm-lock.yaml
+            apps/mobile/pnpm-lock.yaml
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --dir apps/mobile install --frozen-lockfile
+      - run: node node_modules/electron/install.js
+      - run: pnpm exec playwright install --with-deps chrome
+      - run: pnpm run doctor
+      - name: Verify actual CLI context loading without external models
+        run: npm exec --yes --package=@anthropic-ai/claude-code@2.1.337 -- pnpm test:context
+      - run: pnpm verify
+        env:
+          AI_NOTES_BACKUP_CONTAINER: ${{ job.services.postgres.id }}
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: verification-evidence
+          path: test-results/
+          retention-days: 7
+          if-no-files-found: ignore
+  clean-machine:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - name: Build from source without dependencies, personal HOME or credentials
+        run: docker build --no-cache -f scripts/clean-room.Dockerfile -t ai-notes-clean .
+      - name: Exercise fresh installation and actual isolated browser journeys
+        run: |
+          docker create --name ai-notes-clean --init --shm-size=1g ai-notes-clean
+          docker start --attach ai-notes-clean
+          test "$(docker inspect --format='{{.State.ExitCode}}' ai-notes-clean)" = 0
+      - name: Collect clean-machine evidence
+        if: always()
+        run: |
+          mkdir -p test-results/clean-machine
+          if docker inspect ai-notes-clean >/dev/null 2>&1; then
+            docker logs ai-notes-clean > test-results/clean-machine/container.log 2>&1
+            docker cp ai-notes-clean:/work/project/test-results/. test-results/clean-machine/ || true
+          fi
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: clean-machine-evidence
+          path: test-results/clean-machine/
+          retention-days: 7
+          if-no-files-found: error

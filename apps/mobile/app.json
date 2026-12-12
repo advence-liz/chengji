@@ -1,0 +1,22 @@
+{
+  "expo": {
+    "name": "AI Notes",
+    "slug": "ai-notes-personal",
+    "scheme": "ainotes",
+    "version": "0.1.0",
+    "orientation": "portrait",
+    "userInterfaceStyle": "light",
+    "ios": {
+      "supportsTablet": true,
+      "bundleIdentifier": "app.personal.ainotes"
+    },
+    "android": {
+      "package": "app.personal.ainotes"
+    },
+    "plugins": [
+      "expo-secure-store",
+      ["expo-audio", { "microphonePermission": "允许 AI Notes 录制音频并保存到你的笔记。" }],
+      ["expo-image-picker", { "photosPermission": "选择图片并添加到你的笔记。", "cameraPermission": false, "microphonePermission": false }]
+    ]
+  }
+}

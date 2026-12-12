@@ -1,0 +1,56 @@
+name: ai-notes-dev
+services:
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_DB: ainotes
+      POSTGRES_USER: postgres
+      POSTGRES_HOST_AUTH_METHOD: trust
+    ports:
+      - "127.0.0.1:55439:5432"
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d ainotes"]
+      interval: 2s
+      timeout: 3s
+      retries: 15
+    restart: unless-stopped
+  app:
+    profiles: [app]
+    image: ai-notes:dev
+    build:
+      context: ..
+      dockerfile: Dockerfile
+    init: true
+    ports:
+      - "127.0.0.1:4317:4317"
+    environment:
+      NODE_ENV: development
+      AI_NOTES_DATABASE_URL: postgres://postgres@postgres:5432/ainotes
+      AI_NOTES_AUTH_BASE_URL: http://127.0.0.1:4317
+      AI_NOTES_ALLOW_SIGNUP: "1"
+      AI_NOTES_AUTH_SECRET: ${AI_NOTES_AUTH_SECRET:-}
+      AI_NOTES_ENABLE_MODEL: ${AI_NOTES_ENABLE_MODEL:-0}
+      AI_NOTES_MODEL_PROVIDER: ${AI_NOTES_MODEL_PROVIDER:-deepseek}
+      AI_NOTES_MODEL: ${AI_NOTES_MODEL:-deepseek-flash}
+      DEEPSEEK_API_KEY: ${DEEPSEEK_API_KEY:-}
+      AI_NOTES_GITHUB_CLIENT_ID: ${AI_NOTES_GITHUB_CLIENT_ID:-}
+      AI_NOTES_GITHUB_CLIENT_SECRET: ${AI_NOTES_GITHUB_CLIENT_SECRET:-}
+      AI_NOTES_GITHUB_ALLOWED_IDS: ${AI_NOTES_GITHUB_ALLOWED_IDS:-}
+      LANGSMITH_TRACING: "false"
+      LANGSMITH_TRACING_V2: "false"
+      LANGCHAIN_TRACING_V2: "false"
+      OTEL_ENABLED: "false"
+      LANGSMITH_OTEL_ENABLED: "false"
+      LANGCHAIN_OTEL_ENABLED: "false"
+    volumes:
+      - assets:/app/.data
+    depends_on:
+      postgres:
+        condition: service_healthy
+    stop_grace_period: 75s
+    restart: unless-stopped
+volumes:
+  postgres-data:
+  assets:

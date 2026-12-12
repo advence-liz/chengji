@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 860 588" role="img" aria-labelledby="title desc">
+<title id="title">持久笔记回合</title><desc id="desc">按回合登记和对账；普通重放与显式重试是两条路径。</desc>
+<defs><marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0 L10 5 L0 10z" fill="#9aadc6"/></marker></defs>
+<style>text{font-family:system-ui,"PingFang SC","Noto Sans CJK SC","Microsoft YaHei",sans-serif;fill:#ecf3ff}.heading{font-size:26px;font-weight:700}.node-title{font-size:18px;font-weight:650}.small{font-size:14px;fill:#c2d2e6}.edge{font-size:13px;fill:#d7e3f2;paint-order:stroke;stroke:#101a2c;stroke-width:5px;stroke-linejoin:round}.line{fill:none;stroke:#9aadc6;stroke-width:1.6;marker-end:url(#arrow)}.dash{stroke-dasharray:5 5}.ui{fill:#122e43;stroke:#42c8e3}.service{fill:#133830;stroke:#54d5a5}.data{fill:#292746;stroke:#ac9cf6}.warning{fill:#3a2538;stroke:#f29aaa}.neutral{fill:#202c42;stroke:#839ab6}</style>
+<rect width="860" height="588" rx="16" fill="#101a2c"/>
+<text class="heading" x="32" y="47">持久笔记回合</text><text class="small" x="32" y="72">按回合登记和对账；普通重放与显式重试是两条路径。</text>
+<path class="line " d="M384 153 H477"/><text class="edge" x="431" y="143" text-anchor="middle">提交请求</text>
+<path class="line " d="M648 184 V241"/><text class="edge" x="650" y="220" text-anchor="middle">新认领 / 末轮显式重试</text>
+<path class="line " d="M478 273 H385"/><text class="edge" x="431" y="262" text-anchor="middle">输出</text>
+<path class="line " d="M215 304 V476"/><text class="edge" x="214" y="393" text-anchor="middle">成功提交 / 无效 attempt 不写</text>
+<path class="line dash" d="M648 304 V361"/><text class="edge" x="649" y="341" text-anchor="middle">执行失败</text>
+<path class="line dash" d="M384 292 H411 V393 H477"/><text class="edge" x="446" y="380" text-anchor="middle">事务失败</text>
+<path class="line dash" d="M648 424 V507 H385"/><text class="edge" x="552" y="495" text-anchor="middle">读取当前状态</text>
+<path class="line dash" d="M478 174 H421 V203 H28 V505 H43"/><text class="edge" x="222" y="197" text-anchor="middle">普通重放：不重新运行模型</text>
+<g transform="translate(44 122)"><rect class="ui" width="340" height="62" rx="9"/><text class="node-title" x="170.0" y="26" text-anchor="middle">发送请求</text><text class="small" x="170.0" y="47" text-anchor="middle">会话 ID + request ID</text></g>
+<g transform="translate(478 122)"><rect class="service" width="340" height="62" rx="9"/><text class="node-title" x="170.0" y="26" text-anchor="middle">认领或识别重放</text><text class="small" x="170.0" y="47" text-anchor="middle">校验身份、归属与原请求内容</text></g>
+<g transform="translate(478 242)"><rect class="service" width="340" height="62" rx="9"/><text class="node-title" x="170.0" y="26" text-anchor="middle">运行 Agent</text><text class="small" x="170.0" y="47" text-anchor="middle">许可、关联笔记与有界上下文</text></g>
+<g transform="translate(44 242)"><rect class="data" width="340" height="62" rx="9"/><text class="node-title" x="170.0" y="26" text-anchor="middle">提交事务</text><text class="small" x="170.0" y="47" text-anchor="middle">校验 attempt 与租约，再写业务结果</text></g>
+<g transform="translate(478 362)"><rect class="warning" width="340" height="62" rx="9"/><text class="node-title" x="170.0" y="26" text-anchor="middle">执行或事务失败</text><text class="small" x="170.0" y="47" text-anchor="middle">按 attempt 尝试记录失败</text></g>
+<g transform="translate(44 477)"><rect class="ui" width="340" height="62" rx="9"/><text class="node-title" x="170.0" y="26" text-anchor="middle">返回或读取持久详情</text><text class="small" x="170.0" y="47" text-anchor="middle">提交、进行中、失败；重连先对账</text></g>
+<text class="small" x="32" y="561">提交前检查取消；超时或断连不能单独证明回滚，以持久状态为准。</text></svg>

@@ -1,0 +1,18 @@
+import { useEffect, useState } from 'react';
+import type { FileProvenance, LibraryFile } from '../../../packages/core/src/library';
+import { request } from './api';
+import { libraryFailure } from './library-state';
+
+type IndexState={status:string;error:string|null;indexedSources:number;pendingSources:number;eligibleSources:number;unavailableFiles:number};
+export function LibraryProcessingControls(){
+  const [state,setState]=useState<IndexState|null>(null);const [busy,setBusy]=useState(false);const [error,setError]=useState('');
+  useEffect(()=>{const controller=new AbortController();request<IndexState>('/api/workspace/semantic-index',{signal:controller.signal}).then(setState).catch(reason=>{if(!controller.signal.aborted)setError(libraryFailure(reason));});return()=>controller.abort();},[]);
+  async function run(rebuild:boolean|null){if(busy)return;setBusy(true);setError('');try{setState(await request('/api/workspace/semantic-index',rebuild===null?{}:{method:'POST',body:JSON.stringify({rebuild})}));}catch(reason){setError(libraryFailure(reason));}finally{setBusy(false);}}
+  return <details className="library-processing"><summary>语义索引状态与恢复</summary><p>后台有界构建可索引的未删除笔记与文档；未提取正文的原件不计入覆盖分母。</p>{state&&<p role="status">状态：{state.status}；已完成 {state.indexedSources}/{state.eligibleSources}，待索引 {state.pendingSources}；不可解析原件 {state.unavailableFiles}。{state.error}</p>}{error&&<p role="alert">{error}</p>}<button className="text-button" disabled={busy} onClick={()=>void run(null)}>刷新索引状态</button><button className="text-button" disabled={busy} onClick={()=>void run(false)}>继续或重试索引</button><button className="text-button" disabled={busy} onClick={()=>void run(true)}>重建语义索引</button></details>;
+}
+export function LibraryFileProcessing({file,onChange}:{file:LibraryFile;onChange():void}){
+  const [lineage,setLineage]=useState<FileProvenance|null>(null);const [busy,setBusy]=useState(false);const [error,setError]=useState('');const [notice,setNotice]=useState('');
+  useEffect(()=>{const controller=new AbortController();request<{provenance:FileProvenance|null}>(`/api/library/files/${file.id}/provenance`,{signal:controller.signal}).then(result=>setLineage(result.provenance)).catch(reason=>{if(!controller.signal.aborted)setError(libraryFailure(reason));});return()=>controller.abort();},[file.id]);
+  async function reextract(){if(busy)return;setBusy(true);setError('');try{const result=await request<{status:string;reason?:string}>(`/api/library/files/${file.id}/extraction`,{method:'POST',body:JSON.stringify({baseRevision:file.revision})});setNotice(`解析：${result.status}。${result.reason??''}`);onChange();}catch(reason){setError(libraryFailure(reason));}finally{setBusy(false);}}
+  return <section className="library-processing" aria-label="资料处理与来源"><p>{file.extractionReason}</p><button className="text-button" disabled={busy} onClick={()=>void reextract()}>重新解析已保存原件</button>{file.extraction==='ready'&&<div><a className="text-button" href={`/api/library/files/${file.id}/export?format=docx&revision=${file.revision}`} download>导出 DOCX</a><a className="text-button" href={`/api/library/files/${file.id}/export?format=pdf&revision=${file.revision}`} download>导出 PDF</a></div>}{notice&&<p role="status">{notice}</p>}{error&&<p role="alert">{error}</p>}{lineage&&<details><summary>成果生成依据</summary><p>请求：{lineage.requestId}{lineage.runId&&`；任务：${lineage.runId}`}{lineage.messageId&&`；消息：${lineage.messageId}`}</p>{lineage.parentFileId&&<p>父成果：{lineage.parentFileId}</p>}<ul>{lineage.sources.map(source=><li key={`${source.kind}:${source.id}:${source.revision}`}>{source.kind==='file'?'文件':'笔记'} {source.id} · 版本 {source.revision}</li>)}</ul>{!lineage.sources.length&&<p>此任务没有记录输入来源；不能据此推断没有使用资料。</p>}</details>}</section>;
+}

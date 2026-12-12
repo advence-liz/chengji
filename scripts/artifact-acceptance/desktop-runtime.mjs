@@ -1,0 +1,71 @@
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+import { readFile, writeFile, mkdtemp } from 'node:fs/promises';
+import { join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { createHash } from 'node:crypto';
+
+const execute = promisify(execFile);
+const root = resolve(process.argv[2]);
+const sha = process.argv[3];
+const project = resolve(fileURLToPath(new URL('../..', import.meta.url)));
+if (!/^[a-f0-9]{40}$/.test(sha ?? '')) throw new Error('A full expected SHA is required');
+const provenance = JSON.parse(await readFile(join(root, 'artifact-report.json'), 'utf8'));
+if (!provenance.passed || provenance.headSHA !== sha) throw new Error('Validated matching artifacts are required');
+const env = Object.fromEntries(['PATH', 'HOME', 'TMPDIR'].filter(key => process.env[key] !== undefined).map(key => [key, process.env[key]]));
+Object.assign(env, { AI_NOTES_ENABLE_MODEL: '0', LANGSMITH_TRACING: 'false', LANGSMITH_TRACING_V2: 'false', LANGCHAIN_TRACING_V2: 'false', OTEL_ENABLED: 'false' });
+const sourceHashes = {};
+for (const name of ['standalone.smoke.ts', 'native.smoke.ts', 'migration.smoke.ts', 'smoke-launch.ts']) sourceHashes[name] = createHash('sha256').update(await readFile(join(project, 'apps/desktop/src', name))).digest('hex');
+const selectedArchitecture = process.argv[4];
+if (selectedArchitecture && !['arm64', 'x64'].includes(selectedArchitecture)) throw new Error('Unknown desktop architecture');
+const results = [];
+for (const arch of selectedArchitecture ? [selectedArchitecture] : ['arm64', 'x64']) {
+  const output = await mkdtemp(join(root, `desktop-${arch}-runtime-`));
+  const application = join(root, `extract-AI-Notes-macos-${arch}`, 'AI Notes.app');
+  const executable = join(application, 'Contents/MacOS/AI Notes');
+  const report = { passed: false, arch, application, output, expectedSHA: sha, sourceHashes, attempts: 1, automaticRetries: 0, firstAttemptPassed: false, checks: [], realModelCalls: 0, remoteServiceConfigured: false, boundaries: ['Unsigned and unnotarized development app; no signature, Gatekeeper or permission changes', ...(process.arch === 'arm64' && arch === 'x64' ? ['x64 executes through macOS Rosetta on this arm64 host'] : [])] };
+  let stage = 'architecture';
+  try {
+    const binary = (await execute('file', [executable], { env, timeout: 10_000 })).stdout.trim();
+    if (!binary.includes(arch === 'arm64' ? 'arm64' : 'x86_64')) throw new Error('Artifact architecture mismatch');
+    await writeFile(join(output, 'binary.txt'), `${binary}\n`);
+    report.checks.push('downloaded-app-architecture');
+    stage = 'standalone';
+    const standalone = await execute('pnpm', ['exec', 'tsx', 'apps/desktop/src/standalone.smoke.ts', '--credentials'], { cwd: project, env: { ...env, AI_NOTES_DESKTOP_PACKAGE: application, AI_NOTES_DESKTOP_TEST_ARCH: arch }, timeout: 300_000, maxBuffer: 2 * 1024 * 1024 });
+    await writeFile(join(output, 'standalone.log'), `${standalone.stdout}\n${standalone.stderr}`);
+    const standalonePath = standalone.stdout.match(/report: (.+)/)?.[1]?.trim();
+    if (!standalonePath) throw new Error('Missing standalone acceptance report');
+    const standaloneReport = JSON.parse(await readFile(standalonePath, 'utf8'));
+    if (standaloneReport.status !== 'passed' || standaloneReport.paidModel !== false || standaloneReport.remoteService !== false || standaloneReport.dockerRequired !== false || standaloneReport.packaged !== application) throw new Error('Standalone acceptance failed or used the wrong runtime');
+    report.standaloneReport = standalonePath;
+    report.profile = standaloneReport.profile;
+    report.checks.push(...standaloneReport.checks);
+    stage = 'workspace-migration';
+    const migration = await execute('pnpm', ['exec', 'tsx', 'apps/desktop/src/migration.smoke.ts'], { cwd: project, env: { ...env, AI_NOTES_DESKTOP_PACKAGE: application, AI_NOTES_DESKTOP_TEST_ARCH: arch }, timeout: 300_000, maxBuffer: 2 * 1024 * 1024 });
+    await writeFile(join(output, 'migration.log'), `${migration.stdout}\n${migration.stderr}`);
+    const migrationPath = migration.stdout.match(/report: (.+)/)?.[1]?.trim();
+    if (!migrationPath) throw new Error('Missing migration acceptance report');
+    const migrationReport = JSON.parse(await readFile(migrationPath, 'utf8'));
+    if (migrationReport.status !== 'passed' || migrationReport.packaged !== application || migrationReport.modelCalls !== 0) throw new Error('Migration acceptance failed or used the wrong runtime');
+    report.migrationReport = migrationPath;
+    report.checks.push(...migrationReport.checks);
+    stage = 'original-file-safety';
+    const native = await execute('pnpm', ['exec', 'tsx', 'apps/desktop/src/native.smoke.ts', '--keep-profile'], { cwd: project, env: { ...env, AI_NOTES_DESKTOP_PACKAGE: application, AI_NOTES_DESKTOP_TEST_ARCH: arch, AI_NOTES_DESKTOP_TEST_OUTPUT: output }, timeout: 240_000, maxBuffer: 2 * 1024 * 1024 });
+    await writeFile(join(output, 'native-smoke.log'), `${native.stdout}\n${native.stderr}`);
+    if (!native.stdout.includes('PASS Electron UI:')) throw new Error('Missing original-file UI success');
+    report.fileProfile = native.stdout.match(/Preserved desktop profile: (.+)/)?.[1]?.trim() ?? null;
+    await readFile(join(output, 'local-files-smoke.png'));
+    report.checks.push('original-file-consent-preview-confirm-restore-conflict-and-path-boundary');
+    report.passed = true;
+    report.firstAttemptPassed = true;
+  } catch (error) {
+    report.failure = { stage, type: error.name, message: stage === 'architecture' ? 'Architecture inspection failed' : 'Runtime acceptance failed; no automatic retry was performed' };
+    await writeFile(join(output, 'failure.log'), `${error.stdout ?? ''}\n${error.stderr ?? ''}`);
+  }
+  await writeFile(join(output, 'report.json'), JSON.stringify(report, null, 2));
+  results.push(report);
+  console.log(JSON.stringify({ arch, passed: report.passed, attempts: 1, report: join(output, 'report.json') }));
+}
+const report = { passed: results.every(result => result.passed), expectedSHA: sha, automaticRetries: 0, results };
+await writeFile(join(root, 'desktop-report.json'), JSON.stringify(report, null, 2));
+if (!report.passed) process.exitCode = 1;

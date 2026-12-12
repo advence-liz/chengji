@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 860 693" role="img" aria-labelledby="title desc">
+<title id="title">三条运行路径</title><desc id="desc">共享的是实现与契约，不是进程、账号或存储实例。</desc>
+<defs><marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0 L10 5 L0 10z" fill="#9aadc6"/></marker></defs>
+<style>text{font-family:system-ui,"PingFang SC","Noto Sans CJK SC","Microsoft YaHei",sans-serif;fill:#ecf3ff}.heading{font-size:26px;font-weight:700}.node-title{font-size:18px;font-weight:650}.small{font-size:14px;fill:#c2d2e6}.edge{font-size:13px;fill:#d7e3f2;paint-order:stroke;stroke:#101a2c;stroke-width:5px;stroke-linejoin:round}.line{fill:none;stroke:#9aadc6;stroke-width:1.6;marker-end:url(#arrow)}.dash{stroke-dasharray:5 5}.ui{fill:#122e43;stroke:#42c8e3}.service{fill:#133830;stroke:#54d5a5}.data{fill:#292746;stroke:#ac9cf6}.warning{fill:#3a2538;stroke:#f29aaa}.neutral{fill:#202c42;stroke:#839ab6}</style>
+<rect width="860" height="693" rx="16" fill="#101a2c"/>
+<text class="heading" x="32" y="47">三条运行路径</text><text class="small" x="32" y="72">共享的是实现与契约，不是进程、账号或存储实例。</text>
+<rect x="24" y="104" width="264" height="333" rx="12" fill="none" stroke="#526780" stroke-dasharray="5 5"/>
+<rect x="298" y="104" width="264" height="333" rx="12" fill="none" stroke="#526780" stroke-dasharray="5 5"/>
+<rect x="572" y="104" width="264" height="333" rx="12" fill="none" stroke="#526780" stroke-dasharray="5 5"/>
+<path class="line " d="M156 184 V241"/><text class="edge" x="156" y="218" text-anchor="middle">HTTP API</text>
+<path class="line " d="M430 184 V241"/><text class="edge" x="430" y="218" text-anchor="middle">app 协议 → 主进程桥接</text>
+<path class="line " d="M704 184 V241"/><text class="edge" x="704" y="218" text-anchor="middle">调用共享工作区</text>
+<path class="line " d="M156 304 V361"/><text class="edge" x="156" y="340" text-anchor="middle">读写业务数据</text>
+<path class="line " d="M430 304 V361"/><text class="edge" x="430" y="340" text-anchor="middle">读写业务数据</text>
+<path class="line " d="M704 304 V361"/><text class="edge" x="704" y="340" text-anchor="middle">确认后备份并写入</text>
+<path class="line dash" d="M156 514 V569"/><text class="edge" x="156" y="547" text-anchor="middle">服务端 API 调用</text>
+<path class="line dash" d="M430 514 V569"/><text class="edge" x="430" y="547" text-anchor="middle">本机 API 调用</text>
+<path class="line dash" d="M824 153 H845 V543 H704 V569"/><text class="edge" x="720" y="531" text-anchor="middle">授权后经 Agent 生成提案</text>
+<g transform="translate(36 122)"><rect class="ui" width="240" height="62" rx="9"/><text class="node-title" x="120.0" y="26" text-anchor="middle">Web / Mobile</text><text class="small" x="120.0" y="47" text-anchor="middle">浏览器 / Expo 原生客户端</text></g>
+<g transform="translate(310 122)"><rect class="ui" width="240" height="62" rx="9"/><text class="node-title" x="120.0" y="26" text-anchor="middle">Desktop</text><text class="small" x="120.0" y="47" text-anchor="middle">Electron · 复用 Web 工作台</text></g>
+<g transform="translate(584 122)"><rect class="ui" width="240" height="62" rx="9"/><text class="node-title" x="120.0" y="26" text-anchor="middle">CLI / 桌面原文件入口</text><text class="small" x="120.0" y="47" text-anchor="middle">命令行 / 文件 worker</text></g>
+<g transform="translate(36 242)"><rect class="service" width="240" height="62" rx="9"/><text class="node-title" x="120.0" y="26" text-anchor="middle">Fastify 服务端</text><text class="small" x="120.0" y="47" text-anchor="middle">远程身份 · 笔记 / 会话 / 分类</text></g>
+<g transform="translate(310 242)"><rect class="service" width="240" height="62" rx="9"/><text class="node-title" x="120.0" y="26" text-anchor="middle">Fastify 本机 worker</text><text class="small" x="120.0" y="47" text-anchor="middle">本机身份 · 复用 API 组装</text></g>
+<g transform="translate(584 242)"><rect class="service" width="240" height="62" rx="9"/><text class="node-title" x="120.0" y="26" text-anchor="middle">LocalFileWorkspace</text><text class="small" x="120.0" y="47" text-anchor="middle">校验授权、预览、确认</text></g>
+<g transform="translate(36 362)"><rect class="data" width="240" height="62" rx="9"/><text class="node-title" x="120.0" y="26" text-anchor="middle">PostgreSQL + 附件</text><text class="small" x="120.0" y="47" text-anchor="middle">服务端数据实例</text></g>
+<g transform="translate(310 362)"><rect class="data" width="240" height="62" rx="9"/><text class="node-title" x="120.0" y="26" text-anchor="middle">PGlite + 附件</text><text class="small" x="120.0" y="47" text-anchor="middle">当前 profile 的本机实例</text></g>
+<g transform="translate(584 362)"><rect class="data" width="240" height="62" rx="9"/><text class="node-title" x="120.0" y="26" text-anchor="middle">授权原文件 + 独立历史</text><text class="small" x="120.0" y="47" text-anchor="middle">不进入笔记数据库</text></g>
+<g transform="translate(36 452)"><rect class="neutral" width="514" height="62" rx="9"/><text class="node-title" x="257.0" y="26" text-anchor="middle">API 共用：core 契约与 Agent runtime</text><text class="small" x="257.0" y="47" text-anchor="middle">按功能注入工具；模型由各自宿主配置</text></g>
+<g transform="translate(36 570)"><rect class="neutral" width="788" height="62" rx="9"/><text class="node-title" x="394.0" y="26" text-anchor="middle">已配置的模型服务</text><text class="small" x="394.0" y="47" text-anchor="middle">笔记与分类按功能提交上下文；原文件生成另需授权</text></g>
+<text class="small" x="32" y="666">图示 Desktop 默认模式；显式远程模式接服务端，不自动迁移或同步。</text></svg>

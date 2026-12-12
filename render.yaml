@@ -1,0 +1,48 @@
+services:
+  - type: web
+    name: ai-notes
+    runtime: docker
+    plan: starter
+    numInstances: 1
+    dockerfilePath: ./Dockerfile
+    healthCheckPath: /api/health
+    autoDeployTrigger: off
+    disk:
+      name: private-assets
+      mountPath: /app/.data
+      sizeGB: 5
+    envVars:
+      - key: AI_NOTES_DATABASE_URL
+        sync: false
+      - key: AI_NOTES_AUTH_SECRET
+        generateValue: true
+      - key: AI_NOTES_AUTH_BASE_URL
+        sync: false
+      - key: AI_NOTES_ALLOW_SIGNUP
+        value: "0"
+      - key: AI_NOTES_GITHUB_CLIENT_ID
+        sync: false
+      - key: AI_NOTES_GITHUB_CLIENT_SECRET
+        sync: false
+      - key: AI_NOTES_GITHUB_ALLOWED_IDS
+        sync: false
+      - key: AI_NOTES_ENABLE_MODEL
+        value: "1"
+      - key: AI_NOTES_MODEL_PROVIDER
+        value: deepseek
+      - key: AI_NOTES_MODEL
+        value: deepseek-flash
+      - key: DEEPSEEK_API_KEY
+        sync: false
+      - key: LANGSMITH_TRACING
+        value: "false"
+      - key: LANGSMITH_TRACING_V2
+        value: "false"
+      - key: LANGCHAIN_TRACING_V2
+        value: "false"
+      - key: OTEL_ENABLED
+        value: "false"
+      - key: LANGSMITH_OTEL_ENABLED
+        value: "false"
+      - key: LANGCHAIN_OTEL_ENABLED
+        value: "false"

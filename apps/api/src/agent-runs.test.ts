@@ -1,0 +1,130 @@
+import { randomUUID } from 'node:crypto';
+import { PGlite } from '@electric-sql/pglite';
+import { createPgConfig } from '@electric-sql/pglite/node-postgres';
+import { Pool } from 'pg';
+import { beforeAll, afterAll, it, expect } from 'vitest';
+import { ToolMessage, isToolMessage } from '@langchain/core/messages';
+import { AgentRunStore, migrateAgentRuns, registerAgentRunRoutes, agentResumeSchema } from './agent-runs.ts';
+import Fastify from 'fastify';
+import { DomainError } from '../../../packages/core/src/index.ts';
+let db:PGlite; let pool:Pool;
+beforeAll(async()=>{ db=new PGlite(); await db.waitReady; pool=new Pool({...createPgConfig(db),max:1}); await migrateAgentRuns(pool); });
+afterAll(async()=>{ await pool?.end(); await db?.close(); });
+it('renews only live owned run leases and preserves consumed execution budget across resume', async () => {
+  const userId=randomUUID(); const store=new AgentRunStore(pool); const conversationId=randomUUID(); const requestId=randomUUID();
+  const started=await store.begin(userId,conversationId,requestId);
+  await pool.query("UPDATE agent_runs SET lease_expires_at=now()+interval '2 seconds' WHERE id=$1",[started.run.id]);
+  expect(typeof (store as unknown as {renew?:unknown}).renew).toBe('function');
+  await store.renew(userId,started.run.id,started.token);
+  expect((await pool.query("SELECT lease_expires_at>now()+interval '10 seconds' AS renewed FROM agent_runs WHERE id=$1",[started.run.id])).rows[0].renewed).toBe(true);
+  await pool.query("UPDATE agent_runs SET execution_started_at=now()-interval '2 seconds' WHERE id=$1",[started.run.id]);
+  const pending={id:'budget-resume',value:{kind:'clarification' as const,question:'Continue?'}};
+  await store.finish(userId,started.run.id,started.token,{status:'waiting_input',pending});
+  await store.acceptResume(userId,started.run.id,{pendingId:pending.id,answer:'yes'});
+  const resumed=await store.begin(userId,conversationId,requestId,1_800_000);
+  expect(resumed.remainingBudgetMs).toBeLessThan(89_000);
+  expect(resumed.remainingBudgetMs).toBeGreaterThan(85_000);
+  await store.cancel(userId,started.run.id);
+  await expect(store.renew(userId,started.run.id,resumed.token)).rejects.toHaveProperty('code','RUN_LEASE_LOST');
+});
+it('persists a waiting run and releases its execution lease across store reconstruction',async()=>{
+  const store=new AgentRunStore(pool); const started=await store.begin('alice',randomUUID(),randomUUID());
+  const pending={id:'interrupt-1',value:{kind:'approval' as const,tool:'trash_note',toolCallId:'tool-1',args:{id:randomUUID()},description:'Trash'}};
+  await store.finish('alice',started.run.id,started.token,{status:'waiting_approval',pending});
+  expect(await new AgentRunStore(pool).get('alice',started.run.id)).toMatchObject({status:'waiting_approval',pending});
+  const row=(await pool.query('SELECT owner_token,lease_expires_at FROM agent_runs WHERE id=$1',[started.run.id])).rows[0];
+  expect(row).toEqual({owner_token:null,lease_expires_at:null});
+});
+it('CAS resumes one immutable approval, persists messages and fences cancelled executions',async()=>{
+  const userId=randomUUID(); const conversationId=randomUUID();const requestId=randomUUID();
+  const store=new AgentRunStore(pool);const initial=await store.begin(userId,conversationId,requestId);
+  await expect(new AgentRunStore(pool).begin(userId,conversationId,requestId)).rejects.toHaveProperty('code','RUN_BUSY');
+  await expect(store.get('another-user',initial.run.id)).rejects.toHaveProperty('status',404);
+  const pending={id:'immutable-tool',value:{kind:'approval' as const,tool:'trash_note',toolCallId:'tool-2',args:{id:randomUUID()},description:'Trash'}};
+  const messages=[new ToolMessage({tool_call_id:'normal-1',name:'create_note',content:'{"outcome":"succeeded"}'})];
+  await store.finish(userId,initial.run.id,initial.token,{status:'waiting_approval',pending,messages});
+  await expect(store.acceptResume(userId,initial.run.id,{pendingId:'stale',decision:'approve'})).rejects.toHaveProperty('code','STALE_PENDING');
+  await expect(store.acceptResume(userId,initial.run.id,{pendingId:pending.id,answer:'not a decision'})).rejects.toHaveProperty('code','INVALID_RESUME');
+  const decision={pendingId:pending.id,decision:'approve' as const};
+  expect(agentResumeSchema.safeParse({...decision,args:{id:'replacement'}}).success).toBe(false);
+  await store.acceptResume(userId,initial.run.id,decision);
+  await store.acceptResume(userId,initial.run.id,decision);
+  await expect(store.acceptResume(userId,initial.run.id,{...decision,decision:'reject'})).rejects.toHaveProperty('code','RUN_NOT_WAITING');
+  const resumed=await new AgentRunStore(pool).begin(userId,conversationId,requestId);
+  expect(resumed.threadId).toBe(initial.threadId);expect(resumed.resume).toEqual(decision);
+  expect(resumed.existingToolMessages).toHaveLength(1);expect(isToolMessage(resumed.existingToolMessages[0])).toBe(true);
+  await store.cancel(userId,initial.run.id);
+  await expect(store.fence(userId,initial.run.id,resumed.token)).rejects.toHaveProperty('code','RUN_LEASE_LOST');
+  await expect(store.finish(userId,initial.run.id,resumed.token,{status:'completed'})).rejects.toHaveProperty('code','RUN_LEASE_LOST');
+  await expect(store.acceptResume(userId,initial.run.id,decision)).rejects.toHaveProperty('code','RUN_NOT_WAITING');
+  await expect(store.begin(userId,conversationId,requestId)).rejects.toHaveProperty('code','RUN_NOT_QUEUED');
+});
+it('turns an expired running lease into unknown without automatic replay',async()=>{
+  const userId=randomUUID();const conversationId=randomUUID();const requestId=randomUUID();const store=new AgentRunStore(pool);
+  const initial=await store.begin(userId,conversationId,requestId);
+  await pool.query("UPDATE agent_runs SET lease_expires_at=now()-interval '1 second' WHERE id=$1",[initial.run.id]);
+  expect((await store.get(userId,initial.run.id)).status).toBe('unknown');
+  await expect(store.begin(userId,conversationId,requestId)).rejects.toHaveProperty('code','RUN_NOT_QUEUED');
+});
+it('freezes original context for a resumed turn instead of rebasing staged writes',async()=>{
+  const userId=randomUUID();const store=new AgentRunStore(pool);const conversationId=randomUUID();const requestId=randomUUID();
+  const initial=await store.begin(userId,conversationId,requestId);
+  expect(initial.context).toBeUndefined();
+  await store.setContext(userId,initial.run.id,initial.token,{note:{revision:1}});
+  await expect(store.setContext(userId,initial.run.id,initial.token,{note:{revision:2}})).rejects.toHaveProperty('code','RUN_CONTEXT_IMMUTABLE');
+  const pending={id:'question',value:{kind:'clarification' as const,question:'Which section?'}};
+  await store.finish(userId,initial.run.id,initial.token,{status:'waiting_input',pending});
+  await store.acceptResume(userId,initial.run.id,{pendingId:pending.id,answer:'First'});
+  expect((await store.begin(userId,conversationId,requestId)).context).toEqual({note:{revision:1}});
+});
+it('routes authenticate, refuse parameter replacement, accept only the original pending ID and return queued rather than success',async()=>{
+  const userId=randomUUID();const app=Fastify();
+  app.setErrorHandler((reason,_request,reply)=>{ const error=reason as Error; return reply.code(reason instanceof DomainError?reason.status:error.name==='ZodError'?400:500).send({error:error.message}); });
+  const resumes:string[]=[];const cancels:string[]=[];
+  registerAgentRunRoutes(app,{pool,requireUser:async request=>{const identity=request.headers.authorization;if(!identity)throw new DomainError('UNAUTHORIZED','Login',401);return identity;},onResume:async(owner,run)=>{resumes.push(`${owner}:${run.id}`);},onCancel:async(_owner,run)=>{cancels.push(run.id);}});
+  await app.ready();
+  try{
+    const store=new AgentRunStore(pool);const conversationId=randomUUID();const requestId=randomUUID();const initial=await store.begin(userId,conversationId,requestId);
+    const pending={id:'approval-route',value:{kind:'approval' as const,tool:'trash_note',toolCallId:'immutable-call',args:{id:'original'},description:'Trash original'}};
+    await store.finish(userId,initial.run.id,initial.token,{status:'waiting_approval',pending});
+    const url=`/api/runs/${initial.run.id}`;const headers={authorization:userId};
+    expect((await app.inject({url})).statusCode).toBe(401);
+    expect((await app.inject({url,headers:{authorization:'bob'}})).statusCode).toBe(404);
+    expect((await app.inject({url:`/api/runs?requestId=${requestId}`,headers})).json().items).toHaveLength(1);
+    expect((await app.inject({method:'POST',url:`${url}/resume`,headers,payload:{pendingId:pending.id,decision:'approve',args:{id:'replacement'}}})).statusCode).toBe(400);
+    expect((await app.inject({method:'POST',url:`${url}/resume`,headers,payload:{pendingId:'stale',decision:'approve'}})).statusCode).toBe(409);
+    const accepted=await app.inject({method:'POST',url:`${url}/resume`,headers,payload:{pendingId:pending.id,decision:'approve'}});
+    expect(accepted.statusCode).toBe(202);expect(accepted.json().status).toBe('queued');expect(accepted.json().pending.value.args).toEqual({id:'original'});
+    expect(resumes).toContain(`${userId}:${initial.run.id}`);
+    await app.inject({method:'POST',url:`${url}/cancel`,headers,payload:{}});
+    expect(cancels).toContain(initial.run.id);
+    expect((await store.get(userId,initial.run.id)).status).toBe('cancelled');
+  }finally{await app.close();}
+});
+it('returns an unstarted rejected wake to the original pending state so the user can confirm again',async()=>{
+  const userId=randomUUID();const app=Fastify();const store=new AgentRunStore(pool);
+  registerAgentRunRoutes(app,{pool,requireUser:async()=>userId,onResume:async()=>{throw new DomainError('TASK_QUEUE_FULL','Queue full',429);}});
+  await app.ready();
+  try{
+    const initial=await store.begin(userId,randomUUID(),randomUUID());
+    const pending={id:'full-queue',value:{kind:'clarification' as const,question:'Where?'}};
+    await store.finish(userId,initial.run.id,initial.token,{status:'waiting_input',pending});
+    const response=await app.inject({method:'POST',url:`/api/runs/${initial.run.id}/resume`,payload:{pendingId:pending.id,answer:'Inbox'}});
+    expect(response.statusCode).toBe(202);
+    await expect.poll(async()=>(await store.get(userId,initial.run.id)).status).toBe('waiting_input');
+    expect((await store.get(userId,initial.run.id)).error).toContain('尚未开始');
+    expect((await store.acceptResume(userId,initial.run.id,{pendingId:pending.id,answer:'Inbox'})).status).toBe('queued');
+    await store.cancel(userId,initial.run.id);
+  }finally{await app.close();}
+});
+it('requires explicit retries and keeps cancelled or failed checkpoint context immutable',async()=>{
+  const userId=randomUUID();const conversationId=randomUUID();const requestId=randomUUID();const store=new AgentRunStore(pool);
+  const initial=await store.begin(userId,conversationId,requestId);
+  await store.setContext(userId,initial.run.id,initial.token,{revision:5});
+  await store.cancel(userId,initial.run.id);
+  await expect(store.begin(userId,conversationId,requestId)).rejects.toHaveProperty('code','RUN_NOT_QUEUED');
+  await store.queueRetry(userId,conversationId,requestId);
+  const resumed=await store.begin(userId,conversationId,requestId);expect(resumed.context).toEqual({revision:5});
+  await store.finish(userId,resumed.run.id,resumed.token,{status:'completed'});
+  await expect(store.queueRetry(userId,conversationId,requestId)).rejects.toHaveProperty('code','RUN_NOT_RETRYABLE');
+});

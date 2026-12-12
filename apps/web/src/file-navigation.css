@@ -1,0 +1,27 @@
+.folder-row .nav-item{padding-right:56px;min-width:0}
+.folder-edit{position:absolute;right:27px;top:4px;width:25px;height:25px;opacity:0}
+.folder-row:hover .folder-edit,.folder-edit:focus-visible{opacity:1}
+.folder-crumb{display:inline-flex;align-items:center;gap:6px;min-width:0}
+.folder-crumb button{padding:3px 0;overflow:hidden;text-overflow:ellipsis;max-width:120px;color:var(--muted)}
+.folder-crumb button:hover{color:var(--accent)}
+.breadcrumb{overflow:hidden}
+.folder-editor{padding:10px;margin:0 0 12px;display:grid;gap:8px;background:var(--surface);border:1px solid var(--line);border-radius:7px;max-height:240px;overflow:auto;flex-shrink:0}
+.folder-editor label{display:grid;gap:5px;font-size:11px;color:var(--muted)}
+.folder-editor input,.folder-editor select,.note-list-controls select,.batch-controls select{border:1px solid var(--line);background:var(--surface);color:var(--ink);border-radius:5px;padding:6px;min-width:0;max-width:100%;font-size:11px}
+.folder-editor>div{display:flex;gap:5px;flex-wrap:wrap}
+.note-list-controls{display:flex;align-items:center;justify-content:space-between;gap:6px;margin-bottom:8px;flex-shrink:0}
+.note-list-controls .text-button{font-size:11px;padding:5px}
+.batch-controls{display:flex;flex-wrap:wrap;align-items:center;gap:7px;padding:9px;margin-bottom:8px;border-radius:6px;background:var(--surface);border:1px solid var(--line);flex-shrink:0}
+.batch-select-all{display:flex;align-items:center;gap:6px;width:100%;font-size:11px}
+.batch-controls select{width:100%}
+.batch-controls .secondary-button{font-size:10px;padding:5px 8px;min-height:29px}
+.batch-result{font-size:11px;line-height:1.5;max-height:100px;overflow:auto;overflow-wrap:anywhere;color:var(--muted);flex-shrink:0;margin:0 0 8px}
+.selectable-note{display:flex;align-items:center;gap:5px;min-width:0}
+.selectable-note>.note-list-item{flex:1;min-width:0}
+.selectable-note>input,.batch-select-all>input{accent-color:var(--accent);flex-shrink:0}
+.load-more-notes{display:flex;width:100%;justify-content:center;margin-block:6px;font-size:11px}
+.danger-action{color:var(--error)}
+.permanent-delete-confirmation{border:1px solid var(--error);background:var(--error-soft);border-radius:6px;padding:12px;margin-bottom:20px;font-size:12px;line-height:1.6}
+.permanent-delete-confirmation p{margin:0 0 8px;overflow-wrap:anywhere}
+.permanent-delete-confirmation>div{display:flex;gap:8px;flex-wrap:wrap}
+@media(max-width:900px){.folder-edit{opacity:1}.folder-crumb button{max-width:80px}}

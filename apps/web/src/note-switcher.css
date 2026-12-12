@@ -1,0 +1,15 @@
+.note-switcher { width: min(520px, calc(100% - 32px)); max-height: calc(100% - 32px); padding: 16px; border: 1px solid var(--line); border-radius: 14px; background: var(--surface); color: var(--ink); box-shadow: var(--shadow); }
+.note-switcher::backdrop { background: rgb(24 42 63 / .36); }
+.note-switcher header { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 10px; }
+.note-switcher h2 { margin: 0; font-size: 17px; }
+.note-switcher input { width: 100%; min-height: 44px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--page); color: var(--ink); }
+.note-switcher input:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.note-switcher ul { margin: 0; padding: 0; list-style: none; max-height: min(40vh, 320px); overflow: auto; }
+.note-switcher li { display: grid; align-items: center; min-height: 44px; padding: 8px 10px; border-radius: 7px; overflow-wrap: anywhere; cursor: pointer; }
+.note-switcher li:hover { background: var(--hover); }
+.note-switcher li[aria-selected="true"] { background: var(--accent-soft); outline: 1px solid var(--accent); outline-offset: -1px; }
+.note-switcher p, .note-switcher footer { margin: 8px 0; font-size: 13px; }
+.note-switcher p:empty { margin: 0; }
+.note-switcher .switcher-caption { margin-top: 14px; font-weight: 600; }
+.note-switcher footer { margin-bottom: 0; padding-top: 8px; border-top: 1px solid var(--line); }
+@media (max-width: 720px) { .topbar-actions > button.note-switcher-trigger { display: inline-grid; } }

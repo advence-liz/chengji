@@ -1,0 +1,11 @@
+import assert from 'node:assert/strict';
+import { trustedRenderer, parseFileProposal, resolveBundledAsset } from './security.ts';
+assert.equal(trustedRenderer('http://127.0.0.1:4318/'), false);
+assert.equal(trustedRenderer('http://127.0.0.1:4318/', 'http://127.0.0.1:4318'), true);
+assert.equal(trustedRenderer('https://127.0.0.1:4318.evil.test/'), false);
+assert.equal(trustedRenderer('app://notes/index.html'), true);
+assert.throws(() => parseFileProposal({ path: '../secret.md', text: 'x' }));
+assert.throws(() => parseFileProposal({ path: '.env', text: 'x' }));
+assert.throws(() => resolveBundledAsset(process.cwd(), '/..%2fprivate'));
+assert.deepEqual(parseFileProposal({ path: '旅行/计划.md', text: '新内容' }), { path: '旅行/计划.md', text: '新内容' });
+console.log('PASS desktop trust boundary: exact origins, relative paths, sensitive files, packaged assets');

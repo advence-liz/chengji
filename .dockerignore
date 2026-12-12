@@ -1,0 +1,14 @@
+node_modules
+**/node_modules
+.git
+.claude
+.data
+.local-data
+.env
+.env.*
+**/dist
+**/.expo
+playwright-report
+test-results
+coverage
+*.log

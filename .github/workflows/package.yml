@@ -1,0 +1,115 @@
+name: Downloadable Web and Desktop packages
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    tags: ['v*']
+permissions:
+  contents: read
+concurrency:
+  group: package-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  verify:
+    uses: ./.github/workflows/verify.yml
+  web:
+    needs: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      AI_NOTES_ENABLE_MODEL: "0"
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: pnpm/action-setup@f40ffcd9367d9f12939873eb1018b921a783ffaa
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: "24"
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm exec tsx scripts/package-web.ts
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: ai-notes-web-linux-amd64-${{ github.sha }}
+          path: |
+            dist/web-package-*/ai-notes-web-static.tar.gz
+            dist/web-package-*/ai-notes-web-image.tar
+            dist/web-package-*/manifest.json
+            dist/web-package-*/SHA256SUMS
+          retention-days: 14
+          compression-level: 0
+          if-no-files-found: error
+      - name: Describe Web artifacts
+        run: |
+          printf '%s\n' 'Web package includes the static frontend and a complete Linux Docker API/Web image.' 'Verify SHA256SUMS, then docker load --input ai-notes-web-image.tar.' 'Runtime database, stable auth secret, private assets and optional model/GitHub credentials are not included.' 'Static files alone require a same-origin API; no registry or deployment was changed.' >> "$GITHUB_STEP_SUMMARY"
+  desktop:
+    needs: verify
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15
+            arch: arm64
+          - runner: macos-15-intel
+            arch: x64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    env:
+      AI_NOTES_ENABLE_MODEL: "0"
+      LANGSMITH_TRACING: "false"
+      LANGCHAIN_TRACING_V2: "false"
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: pnpm/action-setup@f40ffcd9367d9f12939873eb1018b921a783ffaa
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: "24"
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Install official Electron runtime for UI acceptance
+        run: node node_modules/electron/install.js
+      - run: pnpm desktop:package
+      - name: Locate the actual packaged application
+        id: bundle
+        run: |
+          node --input-type=module <<'JS'
+          import { appendFile, readdir, stat } from 'node:fs/promises';
+          import { join, resolve } from 'node:path';
+          const applications = [];
+          for (const name of await readdir('dist')) {
+            if (!name.startsWith('desktop-')) continue;
+            const application = resolve(join('dist', name, `AI Notes-darwin-${process.arch}`, 'AI Notes.app'));
+            if ((await stat(application).catch(() => null))?.isDirectory()) applications.push(application);
+          }
+          if (applications.length !== 1) throw new Error('Expected exactly one packaged application');
+          await appendFile(process.env.GITHUB_OUTPUT, `app=${applications[0]}\n`);
+          JS
+      - name: Exercise standalone workspace and profile-isolated Keychain without paid models
+        env:
+          AI_NOTES_DESKTOP_PACKAGE: ${{ steps.bundle.outputs.app }}
+        run: pnpm exec tsx apps/desktop/src/standalone.smoke.ts --credentials
+      - name: Exercise packaged local-file UI without paid models
+        env:
+          AI_NOTES_DESKTOP_PACKAGE: ${{ steps.bundle.outputs.app }}
+        run: pnpm exec tsx apps/desktop/src/native.smoke.ts
+      - name: Exercise offline workspace migration into a fresh profile
+        env:
+          AI_NOTES_DESKTOP_PACKAGE: ${{ steps.bundle.outputs.app }}
+        run: pnpm exec tsx apps/desktop/src/migration.smoke.ts
+      - name: Archive the validated application with executable permissions
+        env:
+          AI_NOTES_DESKTOP_PACKAGE: ${{ steps.bundle.outputs.app }}
+          PACKAGE_ARCH: ${{ matrix.arch }}
+        run: |
+          mkdir -p dist/desktop-artifacts
+          ditto -c -k --sequesterRsrc --keepParent "$AI_NOTES_DESKTOP_PACKAGE" "dist/desktop-artifacts/AI-Notes-macos-${PACKAGE_ARCH}.zip"
+          (cd dist/desktop-artifacts && shasum -a 256 ./*.zip > SHA256SUMS)
+          printf '%s\n' 'macOS development application: unsigned and not notarized; Windows remains deferred.' 'The bundled workspace is tested without a remote API, Docker or login; original-file safety is tested separately.' 'AI_NOTES_DESKTOP_SERVICE_URL selects optional remote-service mode; it is not required for the local workspace.' 'DeepSeek model calls require a separately configured API key and network access; no paid models are called by this workflow.' 'No signing identity, credentials, private notes or model keys are bundled.' >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: ai-notes-desktop-macos-${{ matrix.arch }}-${{ github.sha }}
+          path: |
+            dist/desktop-artifacts/*.zip
+            dist/desktop-artifacts/SHA256SUMS
+          retention-days: 14
+          compression-level: 0
+          if-no-files-found: error

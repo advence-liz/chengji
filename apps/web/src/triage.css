@@ -1,0 +1,15 @@
+.triage-dialog { width: min(520px, calc(100% - 32px)); max-height: calc(100% - 32px); padding: 24px; border: 1px solid var(--line); border-radius: 14px; background: var(--surface); color: var(--ink); box-shadow: var(--shadow); }
+.triage-dialog::backdrop { background: rgb(24 42 63 / .36); }
+.triage-dialog header { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+.triage-dialog header h2 { margin: 0; font-size: 20px; }
+.triage-dialog header p { margin: 6px 0 18px; font-size: 13px; line-height: 1.6; }
+.triage-dialog form { display: grid; gap: 8px; }
+.triage-dialog form label { font-size: 13px; font-weight: 600; }
+.triage-dialog textarea { width: 100%; min-height: 96px; padding: 10px; border: 1px solid var(--line); border-radius: 7px; background: var(--page); resize: vertical; }
+.triage-dialog form button { justify-self: end; }
+.triage-result { margin: 16px 0 0; padding: 6px 0 0; border-block-start: 2px solid var(--accent); }
+.triage-result > div { display: grid; grid-template-columns: 4rem minmax(0, 1fr); gap: 8px; padding: 8px 0; border-block-end: 1px solid var(--line); }
+.triage-result dt { font-size: 13px; }
+.triage-result dd { margin: 0; overflow-wrap: anywhere; }
+.triage-urgent, .triage-error { color: var(--error); }
+.triage-urgent { font-weight: 700; }
