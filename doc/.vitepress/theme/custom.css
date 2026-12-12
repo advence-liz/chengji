@@ -1,0 +1,27 @@
+:root {
+  --vp-font-family-base: 'PingFang SC', 'Microsoft YaHei', system-ui, sans-serif;
+  --vp-font-family-mono: 'SFMono-Regular', Consolas, monospace;
+  --vp-c-brand-1: #087f8c;
+  --vp-c-brand-2: #0a7180;
+  --vp-c-brand-3: #075c69;
+  --vp-c-brand-soft: rgba(8, 127, 140, .12);
+  --vp-home-hero-name-color: var(--vp-c-brand-1);
+  --vp-home-hero-image-background-image: radial-gradient(circle, rgba(126, 209, 184, .24), transparent 65%);
+  --vp-home-hero-image-filter: blur(25px);
+}
+.dark {
+  --vp-c-brand-1: #71d0cb;
+  --vp-c-brand-2: #8ddfdb;
+  --vp-c-brand-3: #4eb7b2;
+  --vp-c-brand-soft: rgba(113, 208, 203, .14);
+}
+.vp-doc h1, .vp-doc h2, .vp-doc h3 { text-wrap: balance; }
+.vp-doc p, .vp-doc li { line-height: 1.85; }
+.vp-doc table { max-width: 100%; overflow-x: auto; }
+.vp-doc img { border-radius: 12px; }
+.vp-doc .mermaid { overflow-x: auto; }
+.vp-doc .mermaid svg { max-width: 100%; height: auto; }
+@media (max-width: 640px) {
+  .vp-doc h1 { font-size: 28px; }
+  .vp-doc table { font-size: 13px; }
+}

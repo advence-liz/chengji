@@ -6,6 +6,7 @@ import { acquireVerificationSlot, manualChecks, verificationEnvironment, verific
 
 type Module = { id: string; sources: string[]; check: string; launch: string[]; build: string[]; operations: string[]; requirements: string[] };
 export const moduleCatalog: Module[] = [
+  { id: 'docs', sources: ['doc', 'tests/docs-site.test.ts'], check: 'pnpm maintain check docs', launch: ['pnpm docs:dev', 'pnpm docs:preview'], build: ['pnpm docs:build'], operations: ['DOCS_BASE=/personal-notes/ pnpm docs:build'], requirements: ['Documentation builds are static and do not connect to business data or models', 'Public Pages publishing and repository visibility changes require a separate explicit decision'] },
   { id: 'core', sources: ['packages/core', 'packages/local-files'], check: 'pnpm maintain check core', launch: [], build: ['pnpm typecheck'], operations: ['pnpm cli --help'], requirements: ['Original-file writes require an explicitly authorized directory and proposal confirmation; no automatic file replacement'] },
   { id: 'api', sources: ['apps/api/src', 'tests/api'], check: 'pnpm maintain check api', launch: ['pnpm local', 'pnpm dev'], build: ['docker build -t ai-notes:local .'], operations: ['pnpm db:migrate', 'pnpm backup --help', 'pnpm restore --help'], requirements: ['Docker PostgreSQL and stable runtime auth credentials; migrations and restores are not automatically reversible', 'Real GitHub OAuth and external Neon TLS require separate configured-resource acceptance'] },
   { id: 'agent', sources: ['packages/agent'], check: 'pnpm maintain check agent', launch: ['pnpm local'], build: ['pnpm typecheck'], operations: ['pnpm exec tsx scripts/evaluate-agent.ts'], requirements: ['Default checks use synthetic models with paid calls disabled', 'Real DeepSeek evaluation requires explicit authorization and --paid; configuration preflight is not a model evaluation'] },
@@ -23,6 +24,7 @@ export function checksForModule(id: string): VerificationStep[] {
   const module = moduleCatalog.find(module => module.id === id);
   if (!module) throw new Error('Unknown module; use pnpm maintain --list');
   if (id === 'mobile') return ['mobile', 'native-driver', 'mobile-types', 'mobile-lint'].map(gate);
+  if (id === 'docs') return [unit('docs', 'tests/docs-site.test.ts', 'tests/project-privacy.test.ts'), gate('docs-build'), gate('docs-browser'), gate('lint')];
   const tests: Record<string, VerificationStep> = {
     core: unit('core', 'packages/core', 'packages/local-files'),
     api: unit('api', 'apps/api/src', 'tests/api'),

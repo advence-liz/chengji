@@ -1,0 +1,82 @@
+# 四个客户端共享业务契约，不共享全部交互
+
+**Web 是完整浏览器工作台，Desktop 复用随包 Web 界面并承载本机运行时，Mobile 是独立原生客户端，CLI 只处理授权磁盘原文件。** 共享 TypeScript 文档和服务合同不意味着四端功能、存储位置或验证证据完全相同。
+
+## 数据位置先决定客户端的连接方式
+
+```mermaid
+flowchart LR
+  Web[Web 浏览器] -->|同源认证请求| API[Fastify 业务 API]
+  Mobile[Mobile 原生界面] -->|所选服务根地址| API
+  API -->|业务事务| PG[PostgreSQL 与私有对象目录]
+  Desktop[Desktop 随包界面] -->|app 协议与本机桥接| Local[本机 API worker]
+  Local -->|单连接事务| PGLite[PGlite 与 profile 资料目录]
+  CLI[CLI 原文件工具] -->|授权根与确认提案| Files[本机原文件与独立状态目录]
+  Desktop -->|显式授权目录| Files
+```
+
+*Desktop 的默认本机空间与 Web/Mobile 的服务端空间不自动同步；远程模型推理也不改变资料的本体位置。*
+
+| 客户端 | 当前入口 | 数据与认证 | 主要差异 |
+| --- | --- | --- | --- |
+| Web | `apps/web/src/App.tsx` | 同源 session；服务端 API 和数据库 | 全资料工作台、版本、语义索引、内容包与运行配置 |
+| Desktop | `apps/desktop/src/main.ts` | 默认 `app://notes/`、本机 identity、profile PGlite | 系统钥匙串、本机原文件、独立运行与完整空间迁移 |
+| Mobile | `apps/mobile/App.tsx`、`apps/mobile/index.ts` | 所选服务地址；原生凭据存储 | 原生媒体与系统分享、显式手动保存；部分管理入口不同 |
+| CLI | `apps/cli/src/main.ts` | 显式目录与独立状态，不连接完整笔记 API | read/propose/agent/show/accept/reject/restore |
+
+## Web 通过保存队列保护人工草稿
+
+编辑器使用 Tiptap/ProseMirror，结构合同来自 `packages/core`。图片、音频、表格和文本是文档节点，不把 HTML 当作权威笔记存储。
+
+- `apps/web/src/save-queue.ts` 串行保存同一笔记；下一次写入使用上次成功 revision。
+- 切换笔记、改变视图或发起相关操作前先 flush；失败保留草稿，不以跳转代替保存。
+- Agent 返回笔记更新时，若仍有未保存人工草稿，显示冲突并支持另存，不静默覆盖。
+- 来源引用、版本下载和视觉预览绑定指定 revision；来源回收、失效或无权读取时不偷偷换为最新版本。
+- 资料库操作与助手、任务、运行管理是独立状态模块。批量响应逐项对账，不将部分成功包装成全部成功。
+
+主要源码：`apps/web/src/App.tsx`、`editor.tsx`、`save-queue.ts`、`library.tsx`、`assistant.tsx`、`background-tasks.tsx`。
+
+## Desktop 用跨进程隔离承载本机能力
+
+Desktop 主进程负责应用协议、菜单、受约束 IPC、profile 生命周期和系统钥匙串。业务 API 和文件任务运行在受控 worker 中；renderer 不直接取得宿主 Shell 或任意磁盘能力。
+
+| 边界 | 当前设计 | 失败时的保守行为 |
+| --- | --- | --- |
+| 启动 | 默认随包界面与本机 API；只有显式远程模式才初始化远程认证客户端 | 本机 API 不可用时提示重新连接，不把失败导向云端注册 |
+| 数据库 | PGlite 先 ready，再建立单连接池；事务复用同一 client | 不在事务里重新向 pool 借连接 |
+| 刷新与取消 | 普通刷新断开界面等待，服务端持久回合继续 | 停用模型、超时或关闭运行时才取消；提交时再检查取消 |
+| 密钥 | 进程环境或按 profile 隔离的系统钥匙串；UI 不回显 Key | worker 更新失败时停用 AI，不以“钥匙串已保存”证明可调用 |
+| 原文件 | 显式目录授权、差异预览、系统确认、冲突复核 | 撤销授权停止任务；外部修改时拒绝覆盖 |
+| 迁移 | 仅备份关闭 profile 的 workspace，恢复到新目标 | 不迁移密钥、Cookie 或原文件目录授权 |
+
+主要源码：`apps/desktop/src/main.ts`、`runtime.ts`、`api-process.ts`、`api-worker.ts`、`file-worker.ts`、`contracts.ts`、`workspace-transfer.ts`。
+
+## Mobile 用原生操作替代浏览器交互
+
+Mobile 使用 Expo/React Native，不是把 Web 工作台套进 WebView。服务地址在首屏明确选择；正式模式要求 HTTPS，开发 HTTP 只放行受支持的本地/模拟器地址。
+
+- 纯文本笔记可以替换；已有富文档主要允许追加，避免轻量编辑器破坏未理解的结构。
+- 用户点击保存，先上传附件再 PATCH 笔记；两步不是客户端事务。冲突、超时和断网时保留或复制草稿，并核查服务端结果。
+- 当前内存草稿不是离线数据库；不能承诺系统杀进程后恢复所有未保存内容。
+- 支持资料库基本操作、文字 Skill、参考范围、批准、后台任务与个人记忆；不承诺具备 Web 所有版本、内容包和运行管理入口。
+- 系统导出使用临时缓存与分享面板。打开面板不等于用户已保存成功。
+
+主要源码：`apps/mobile/src/client.ts`、`document.ts`、`MaterialsScreen.tsx`、`ConversationScreen.tsx`、`TaskScreen.tsx`、`RunControls.tsx`。
+
+## CLI 不提供完整工作台或隐式写入
+
+`pnpm cli --help` 是权威命令目录。`agent` 必须显式允许模型上传；`propose` 与 `agent` 生成差异，不替换原件；`accept` 才在安全条件下写入。恢复仍需当前状态、原件指纹和授权检查。
+
+目录状态放在授权根之外；不要把其他设备的凭据或目录授权当作笔记数据一起迁移。底层保证与不能保证的外部写入竞争见[权限与凭证](security-and-credentials.md)。
+
+## 客户端验收按载体分别报告
+
+| 验收 | 当前入口 | 不应推导的结论 |
+| --- | --- | --- |
+| Web 真实浏览器旅程 | `pnpm verify` 的 `web-browser` | 真实麦克风、原生设备、模型质量全部通过 |
+| Desktop 指定实际包 | `standalone.smoke.ts`、`native.smoke.ts`、`migration.smoke.ts` | unsigned 开发包已完成签名、公证与正式升级 |
+| Windows x64 实际包 | `windows.smoke.ts` 与同 `.exe` 的迁移脚本 | 已有正式安装器、系统凭据全链路或物理音频认证 |
+| Mobile 状态与组件 | Mobile 独立测试、原生驱动测试、组件脚本 | Android/iPhone 真机或签名安装包已验收 |
+| Mobile 专用设备 | `pnpm native:doctor` 后指定平台验收脚本 | 使用默认设备或其他人的 profile 也安全 |
+
+构建命令、环境与分发限制统一见[工程与交付](engineering-and-operations.md)。用户操作见[使用手册](../guide/index.md)。

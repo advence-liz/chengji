@@ -20,7 +20,7 @@ describe('module maintenance contract', () => {
     expect(await eslint.isPathIgnored('apps/desktop/src/standalone.smoke.ts')).toBe(false);
   });
   it('maps every module to real sources, explicit checks, startup/build and operational boundaries', () => {
-    expect(maintenance.moduleCatalog.map(module => module.id)).toEqual(['core', 'api', 'agent', 'web', 'cli', 'desktop', 'mobile', 'operations']);
+    expect(maintenance.moduleCatalog.map(module => module.id)).toEqual(['docs', 'core', 'api', 'agent', 'web', 'cli', 'desktop', 'mobile', 'operations']);
     for (const module of maintenance.moduleCatalog) {
       expect(module.check).toBe(`pnpm maintain check ${module.id}`);
       expect(module.sources.length).toBeGreaterThan(0);

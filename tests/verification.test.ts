@@ -34,7 +34,7 @@ describe('project verification contract', () => {
   it('includes every non-paid runner, both mobile checks, and a built browser journey', () => {
     expect(verificationSteps.map(step => step.id)).toEqual([
       'unit', 'mobile', 'native-driver', 'local-files', 'types', 'mobile-types',
-      'lint', 'mobile-lint', 'web-build', 'web-browser',
+      'lint', 'mobile-lint', 'docs-build', 'docs-browser', 'web-build', 'web-browser',
     ]);
     expect(verificationSteps.find(step => step.id === 'mobile')?.args).toContain('apps/mobile/vitest.config.ts');
     expect(verificationSteps.find(step => step.id === 'mobile-lint')?.args).toContain('--no-ignore');
