@@ -36,6 +36,21 @@ flowchart LR
 
 主要源码：`apps/web/src/App.tsx`、`editor.tsx`、`save-queue.ts`、`library.tsx`、`assistant.tsx`、`background-tasks.tsx`。
 
+## Web 与随包 Desktop 展示过程，但只信正式业务结果
+
+助手默认支持流式回显：Master 部分正文、工具开始/结束和 Worker 状态来自真实事件；刷新和重连读取持久事件，不重复执行已受理请求。关闭流式或连接不可用时，保留 JSON/状态轮询兜底；导航断开读取不等于取消任务。
+
+| 内容 | 当前呈现 | 权威边界 |
+| --- | --- | --- |
+| Master / Worker 正文 | 安全 Markdown，禁用原始 HTML 和远程图片；宽表格在自身容器滚动 | 部分输出标为尚未提交，不另存成正式回复 |
+| Worker 子任务 | 有界短标题、可展开任务摘要、状态和最终结果；完成父消息以持久快照为准 | 只读研究完成不代表修改或保存成功 |
+| 时间建议 | 显示机器核验状态、完整结构化时间表、冲突、限制和来源版本 | 只覆盖所列来源；来源变化降级，模型自称“无冲突”不授予通过 |
+| 写入与批准 | 沿用原有回执、确认和失败状态 | 工具调用结束或用户批准不代表业务已提交 |
+
+Desktop 复用这些 Web 组件，但其本机协议、worker、PGlite 与实际包仍需独立验证。Mobile 是独立客户端，不能从共享类型推导它已有相同流式或卡片交互。
+
+主要源码：`apps/web/src/agent-stream.ts`、`stream-reply.tsx`、`worker-cards.tsx`、`worker-title.ts`、`markdown.tsx`、`schedule-verification.tsx`。事件与业务提交合同见[Agent API](../architecture/agent-api.md#流式事件只负责展示最终提交仍是权威结果)；机器核验合同见[受控 Agent](agent-runtime.md#时间建议由应用核验来源与完整方案模型文字不能授予通过状态)。
+
 ## Desktop 用跨进程隔离承载本机能力
 
 Desktop 主进程负责应用协议、菜单、受约束 IPC、profile 生命周期和系统钥匙串。业务 API 和文件任务运行在受控 worker 中；renderer 不直接取得宿主 Shell 或任意磁盘能力。
