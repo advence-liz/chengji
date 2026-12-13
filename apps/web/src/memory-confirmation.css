@@ -1,0 +1,16 @@
+.memory-suggestion .memory-conflict > p {
+  font-size: 12px;
+  white-space: pre-wrap;
+}
+.memory-suggestion .memory-conflict > p + p { margin-top: 12px; }
+.memory-suggestion .memory-conflict strong {
+  display: block;
+  margin-bottom: 4px;
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 500;
+}
+@media (max-width: 720px) {
+  .memory-suggestion .memory-conflict > p { font-size: 14px; }
+  .memory-suggestion .memory-conflict strong { font-size: 12px; }
+}

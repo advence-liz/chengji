@@ -4,6 +4,11 @@ import { describe, expect, it } from 'vitest';
 import { acquireVerificationSlot, manualChecks, runVerification, verificationEnvironment, verificationSteps } from '../scripts/verify.ts';
 
 describe('project verification contract', () => {
+  it('maps conversational memory correction to real browser and explicit packaged acceptance',()=>{
+    expect(verificationSteps.find(step=>step.id==='web-browser')?.flows).toContain('memory-correction');
+    expect(manualChecks.find(check=>check.id==='desktop')?.requirements.join(' ')).toContain('tests/desktop-memory-correction.smoke.ts');
+    expect(existsSync(resolve('tests/desktop-memory-correction.smoke.ts'))).toBe(true);
+  });
   it('maps completed Worker recovery without enabling paid package acceptance in the default gate',()=>{
     expect(verificationSteps.find(step=>step.id==='unit')?.flows).toContain('completed-worker-recovery');
     const desktop=manualChecks.find(check=>check.id==='desktop')?.requirements.join(' ');

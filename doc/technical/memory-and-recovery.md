@@ -40,6 +40,8 @@ Triage 不创建这三类业务会话数据，不接入个人 Store。删除 Sto
 
 每用户最多 100 条；key/value 有长度限制，编辑/删除需 baseRevision。写入做敏感 key/content 规则拒绝；这不是对任意自然语言敏感信息的完整检测。检索以 query terms 匹配 key/value，最多 5 条；Agent 每轮最多 3 次搜索，暂停恢复不重置计数。
 
+会话记忆建议卡先读取所属用户的 Store，按完全相同的 key 匹配：没有条目时等待确认新增；值相同时只显示已保存；值不同时展示当前值与建议值，用户确认后 PATCH 原 id，并携带已展示版本的 baseRevision。读取失败不写入；写入失败后保留建议，必须重新核对并再次确认，不自动覆盖、重试或重建已删除条目。模型仍只生成建议，没有直接更正 Store 的权限。
+
 命中键值可进入 businessResults、回复或后续摘要。用户确认建议写 Store 的动作不等于生成一条完整业务审计事件，不能把原消息中的建议记录解释为确认全过程已入档。
 
 **依据**：`apps/api/src/personal-memory.ts:9–20,42–104`、`packages/agent/src/index.ts:235–242`、`packages/agent/src/durable-runtime.ts:58–60`、`apps/api/src/conversation-routes.ts:117–130`。

@@ -130,6 +130,64 @@ test('assistant memory suggestions await explicit confirmation and cannot double
   } finally { release?.(); }
 });
 
+test('a conversational correction shows both values and updates the same memory only on confirmation', async ({ page }) => {
+  suggestion=true;await page.setViewportSize({width:390,height:844});await register(page);
+  const created=await page.request.post(`${baseURL}/api/memories`,{data:{key:'旅行偏好',value:'优先公园'}});expect(created.status()).toBe(201);const original=await created.json() as PersonalMemory;
+  let patches=0,posts=0;let release!:()=>void;const gate=new Promise<void>(resolve=>{release=resolve;});
+  await page.route('**/api/memories',async route=>{if(route.request().method()==='POST')posts++;await route.continue();});
+  await page.route('**/api/memories/*',async route=>{if(route.request().method()==='PATCH'){patches++;expect(route.request().postDataJSON()).toMatchObject({key:original.key,value:'优先安排博物馆',baseRevision:1});await gate;}await route.continue();});
+  await send(page,'把长期旅行偏好更正为优先安排博物馆');const card=page.getByRole('region',{name:'待确认个人记忆'});
+  await expect(card).toContainText('当前已确认');await expect(card).toContainText('优先公园');await expect(card).toContainText('建议改为');
+  expect(await page.request.get(`${baseURL}/api/memories`).then(response=>response.json())).toEqual([original]);expect(patches).toBe(0);expect(posts).toBe(0);
+  await card.getByRole('button',{name:'确认更正记忆',exact:true}).scrollIntoViewIfNeeded();await expect(card.getByText('当前已确认',{exact:true})).toBeInViewport({ratio:1});await expect(card.getByText('建议改为',{exact:true})).toBeInViewport({ratio:1});
+  await page.screenshot({path:test.info().outputPath('memory-correction-phone.png'),fullPage:true});expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
+  try{const confirm=card.getByRole('button',{name:'确认更正记忆',exact:true});await confirm.click();await expect(confirm).toBeDisabled();release();await expect(card).toContainText('已保存到个人记忆');
+    const saved=await page.request.get(`${baseURL}/api/memories`).then(response=>response.json()) as PersonalMemory[];expect(saved).toHaveLength(1);expect(saved[0]).toMatchObject({id:original.id,key:original.key,value:'优先安排博物馆',revision:2});expect(patches).toBe(1);expect(posts).toBe(0);
+    await page.reload();await expect(page.getByRole('region',{name:'待确认个人记忆'})).toContainText('已保存到个人记忆');expect(patches).toBe(1);
+  }finally{release();}
+});
+
+test('a stale correction preserves the suggestion and requires a fresh review before another confirmation',async({page})=>{
+  suggestion=true;await register(page);const original=await page.request.post(`${baseURL}/api/memories`,{data:{key:'旅行偏好',value:'优先公园'}}).then(response=>response.json()) as PersonalMemory;
+  await send(page,'更正长期旅行偏好');const card=page.getByRole('region',{name:'待确认个人记忆'});await expect(card).toContainText('优先公园');
+  expect((await page.request.patch(`${baseURL}/api/memories/${original.id}`,{data:{key:original.key,value:'优先河边散步',baseRevision:1}})).status()).toBe(200);
+  let patches=0;await page.route('**/api/memories/*',async route=>{if(route.request().method()==='PATCH')patches++;await route.continue();});
+  await card.getByRole('button',{name:'确认更正记忆',exact:true}).click();await expect(card.getByRole('alert')).toContainText('新版本');await expect(card).toContainText('优先安排博物馆');await expect(card.getByRole('button',{name:'确认更正记忆',exact:true})).toBeDisabled();expect(patches).toBe(1);
+  expect(await page.request.get(`${baseURL}/api/memories`).then(response=>response.json())).toEqual([expect.objectContaining({id:original.id,value:'优先河边散步',revision:2})]);
+  await card.getByRole('button',{name:'重新核对记忆',exact:true}).click();await expect(card).toContainText('优先河边散步');expect(patches).toBe(1);
+  await card.getByRole('button',{name:'确认更正记忆',exact:true}).click();await expect(card).toContainText('已保存到个人记忆');expect(patches).toBe(2);
+  expect(await page.request.get(`${baseURL}/api/memories`).then(response=>response.json())).toEqual([expect.objectContaining({id:original.id,value:'优先安排博物馆',revision:3})]);
+});
+
+test('a failed memory lookup cannot write a suggestion and can be explicitly retried',async({page})=>{
+  suggestion=true;await register(page);let failed=false,writes=0;
+  await page.route('**/api/memories',async route=>{if(route.request().method()==='GET'&&!failed){failed=true;await route.fulfill({status:503,contentType:'application/json',body:JSON.stringify({message:'合成记忆读取失败'})});return;}if(route.request().method()==='POST')writes++;await route.continue();});
+  await send(page,'请记住旅行偏好');const card=page.getByRole('region',{name:'待确认个人记忆'});await expect(card.getByRole('alert')).toContainText('读取失败');await expect(card.getByRole('button',{name:'确认记住',exact:true})).toBeDisabled();expect(writes).toBe(0);
+  await card.getByRole('button',{name:'重新核对记忆',exact:true}).click();await expect(card.getByRole('button',{name:'确认记住',exact:true})).toBeEnabled();expect(writes).toBe(0);
+  await card.getByRole('button',{name:'确认记住',exact:true}).click();await expect(card).toContainText('已保存到个人记忆');expect(writes).toBe(1);
+});
+
+test('a newly created same-key memory requires review instead of automatically changing create into update',async({page})=>{
+  suggestion=true;await register(page);await send(page,'请记住旅行偏好');const card=page.getByRole('region',{name:'待确认个人记忆'});await expect(card.getByRole('button',{name:'确认记住',exact:true})).toBeEnabled();
+  const original=await page.request.post(`${baseURL}/api/memories`,{data:{key:'旅行偏好',value:'优先公园'}}).then(response=>response.json()) as PersonalMemory;
+  let patches=0;await page.route('**/api/memories/*',async route=>{if(route.request().method()==='PATCH')patches++;await route.continue();});
+  await card.getByRole('button',{name:'确认记住',exact:true}).click();await expect(card.getByRole('alert')).toContainText('同名记忆');await expect(card.getByRole('button',{name:'确认记住',exact:true})).toBeDisabled();expect(patches).toBe(0);
+  await card.getByRole('button',{name:'重新核对记忆',exact:true}).click();await expect(card).toContainText('优先公园');expect(patches).toBe(0);
+  await card.getByRole('button',{name:'确认更正记忆',exact:true}).click();await expect(card).toContainText('已保存到个人记忆');expect(patches).toBe(1);
+  expect(await page.request.get(`${baseURL}/api/memories`).then(response=>response.json())).toEqual([expect.objectContaining({id:original.id,value:'优先安排博物馆',revision:2})]);
+});
+
+test('a deleted memory is not silently recreated by a stale correction',async({page})=>{
+  suggestion=true;await register(page);const original=await page.request.post(`${baseURL}/api/memories`,{data:{key:'旅行偏好',value:'优先公园'}}).then(response=>response.json()) as PersonalMemory;
+  await send(page,'更正长期旅行偏好');const card=page.getByRole('region',{name:'待确认个人记忆'});await expect(card).toContainText('优先公园');
+  expect((await page.request.delete(`${baseURL}/api/memories/${original.id}`,{data:{baseRevision:1}})).status()).toBe(204);let posts=0;
+  await page.route('**/api/memories',async route=>{if(route.request().method()==='POST')posts++;await route.continue();});
+  await card.getByRole('button',{name:'确认更正记忆',exact:true}).click();await expect(card.getByRole('alert')).toContainText('不存在');await expect(card.getByRole('button',{name:'确认更正记忆',exact:true})).toBeDisabled();expect(posts).toBe(0);expect(await page.request.get(`${baseURL}/api/memories`).then(response=>response.json())).toEqual([]);
+  await card.getByRole('button',{name:'重新核对记忆',exact:true}).click();await expect(card.getByRole('button',{name:'确认记住',exact:true})).toBeEnabled();expect(posts).toBe(0);
+  await card.getByRole('button',{name:'确认记住',exact:true}).click();await expect(card).toContainText('已保存到个人记忆');const entries=await page.request.get(`${baseURL}/api/memories`).then(response=>response.json()) as PersonalMemory[];
+  expect(entries).toHaveLength(1);expect(entries[0]).toMatchObject({key:original.key,value:'优先安排博物馆',revision:1});expect(entries[0].id).not.toBe(original.id);expect(posts).toBe(1);
+});
+
 test('working state and paged original archive stay readable at phone width', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await register(page);
