@@ -147,3 +147,23 @@ test('streamed clarification survives refresh and resumes the same turn without 
   control.release('final'); await expect(log(page)).toContainText('主助手最终首段：已汇总，资料未被修改。');
   expect(control.calls).toBe(2); expect(control.streamingCalls).toBe(2); expect((await detail(page)).messages.filter(message => message.role === 'assistant')).toHaveLength(1);
 });
+
+test('a transient SSE notice preserves the durable cursor when streaming is re-enabled',async({page})=>{
+  await register(page);control.release('master');await send(page);
+  await expect(worker(page)).toContainText('Worker 首段：正在核对');expect(control.calls).toBe(2);
+  const after:number[]=[];let injected=false;
+  await page.route('**/requests/*/stream**',async route=>{
+    const url=new URL(route.request().url());const cursor=Number(url.searchParams.get('after')??0);after.push(cursor);
+    if(injected)return route.continue();injected=true;
+    const requestId=url.pathname.split('/').at(-2)!;
+    const notice={requestId,id:cursor+1,event:{kind:'stream_notice',code:'STREAM_UNAVAILABLE'}};
+    await route.fulfill({status:200,headers:{'Content-Type':'text/event-stream'},body:`event: agent\nid: ${notice.id}\ndata: ${JSON.stringify(notice)}\n\n`});
+  });
+  await page.reload();await expect(log(page)).toContainText('流式连接不可用');expect(after).toEqual([0]);
+  await page.getByRole('checkbox',{name:'流式回显',exact:true}).uncheck();
+  await page.getByRole('checkbox',{name:'流式回显',exact:true}).check();
+  await expect(worker(page)).toContainText('Worker 首段：正在核对');expect(after.slice(0,2)).toEqual([0,0]);expect(control.calls).toBe(2);
+  control.release('worker');control.release('final');
+  await expect.poll(async()=>(await detail(page)).messages.find(message=>message.role==='assistant')?.status).toBe('completed');
+  expect(control.calls).toBe(3);await page.reload();expect(control.calls).toBe(3);
+});

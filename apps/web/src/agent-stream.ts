@@ -7,7 +7,10 @@ export type StreamTool={role:'master'|'worker';workerId?:string;toolName:string;
 export type AgentStreamView={requestId:string;cursor:number;messages:Record<string,StreamMessage>;tools:Record<string,StreamTool>;workers:Record<string,WorkerExecution>;generation?:number;notice?:string;ended?:string};
 export const emptyAgentStream=(requestId:string):AgentStreamView=>({requestId,cursor:0,messages:{},tools:{},workers:{}});
 export function reduceAgentStream(state:AgentStreamView,envelope:AgentStreamEnvelope):AgentStreamView{
- if(envelope.requestId!==state.requestId||envelope.id<=state.cursor)return state;
+ if(envelope.requestId!==state.requestId)return state;
+ // Availability notices are transient; STREAM_LIMIT is part of the durable log.
+ if(envelope.event.kind==='stream_notice'&&envelope.event.code!=='STREAM_LIMIT')return {...state,notice:envelope.event.code};
+ if(envelope.id<=state.cursor)return state;
  const next={...state,cursor:envelope.id},event=envelope.event;
  if(event.kind==='text_delta'||event.kind==='text_final'){
   const old=Object.hasOwn(state.messages,event.messageId)?state.messages[event.messageId]:undefined;
@@ -71,6 +74,7 @@ async function consume(response:Response,options:StreamOptions):Promise<'termina
  const accept=(events:AgentStreamEnvelope[])=>{
   for(const event of events){
    if(event.requestId!==options.requestId)throw new Error('STREAM_REQUEST_MISMATCH');
+   if(event.event.kind==='stream_notice'&&event.event.code!=='STREAM_LIMIT'){options.onEvent(event);return 'fallback' as const;}
    if(event.id<=cursor)continue;cursor=event.id;options.onEvent(event);
    // A replay can contain a prior pause/failure followed by a newer attempt.
    // The owned SSE reader closes at the current terminal; drain all replay frames.
@@ -97,7 +101,7 @@ export async function subscribeAgentStream(path:string,options:StreamOptions):Pr
   try{
    const separator=path.includes('?')?'&':'?';const signal=AbortSignal.any([options.signal,AbortSignal.timeout(75000)]);
    const response=await fetch(`${path}${separator}after=${cursor}`,{credentials:'same-origin',signal,headers:{Accept:'text/event-stream'}});
-   const result=await consume(response,{...options,signal,after:cursor,onEvent:event=>{cursor=Math.max(cursor,event.id);options.onEvent(event);}});
+   const result=await consume(response,{...options,signal,after:cursor,onEvent:event=>{if(event.event.kind!=='stream_notice'||event.event.code==='STREAM_LIMIT')cursor=Math.max(cursor,event.id);options.onEvent(event);}});
    if(result==='terminal')return;if(result==='fallback'){options.onNotice();return;}
   }catch(error){if(options.signal.aborted)throw error;if(error instanceof ApiError&&[401,403,404].includes(error.status))break;}
   if(attempt<delays.length)await pause(delays[attempt],options.signal);
@@ -112,7 +116,7 @@ export async function streamConversation(path:string,init:RequestInit,options:St
   const response=await fetch(path,{...init,headers,credentials:'same-origin',signal});await checked(response);
   if(response.headers.get('content-type')?.includes('application/json')){options.onNotice();return await response.json() as ConversationDetail;}
   accepted=true;
-  const result=await consume(response,{...options,signal,after:cursor,onEvent:event=>{cursor=Math.max(cursor,event.id);options.onEvent(event);}});
+  const result=await consume(response,{...options,signal,after:cursor,onEvent:event=>{if(event.event.kind!=='stream_notice'||event.event.code==='STREAM_LIMIT')cursor=Math.max(cursor,event.id);options.onEvent(event);}});
   if(result==='terminal')return null;if(result==='fallback'){options.onNotice();return null;}
  }catch(error){
   if(options.signal.aborted)throw error;
@@ -120,7 +124,8 @@ export async function streamConversation(path:string,init:RequestInit,options:St
   if(!accepted){
    options.onNotice();let retry=false;try{retry=typeof init.body==='string'&&JSON.parse(init.body).retry===true;}catch{/* Invalid bodies remain server-validated. */}
    if(retry)return null;headers.set('Accept','application/json');
-   const response=await fetch(path,{...init,headers,credentials:'same-origin',signal:options.signal});await checked(response);return await response.json() as ConversationDetail;
+   const fallbackSignal=AbortSignal.any([options.signal,AbortSignal.timeout(120000)]);
+   const response=await fetch(path,{...init,headers,credentials:'same-origin',signal:fallbackSignal});await checked(response);return await response.json() as ConversationDetail;
   }
  }
  if(options.reconnectPath)await subscribeAgentStream(options.reconnectPath,{...options,after:cursor});else options.onNotice();

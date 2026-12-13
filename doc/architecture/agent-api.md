@@ -46,6 +46,8 @@ sequenceDiagram
 
 断流只关闭读取器；重新连接按序号补齐，不重发已受理的执行。存储故障、额度或兼容性问题降级到普通请求和状态轮询；明确重试的受理结果不确定时不自动重发。终态事件校验业务提交凭证、attempt 和 run version，不能靠旧执行发布新状态。
 
+临时 `STREAM_UNAVAILABLE` / `CURSOR_EXPIRED` 通知不是持久日志记录，不推进客户端恢复游标，也不因附带序号较旧而被忽略；重连仍从最后实际消费的持久事件开始。`STREAM_LIMIT` 由事件存储写入日志，保留正常的序号推进与去重。JSON 兜底沿用原请求身份与正文，并同时受用户取消和 120 秒等待上限约束；停止客户端等待不证明服务端未受理，不据此追加第三次提交。
+
 每个请求的事件上限为 2000 条、2 MiB；事件保留七天，清理保留序号账本，缺口明确提示游标过期。读取器有连接上限、背压和 60 秒生命周期；传输限制不扩大模型、工具或写入权限。
 
 源码：`packages/core/src/agent-stream.ts`、`packages/agent/src/runtime-stream.ts`、`apps/api/src/agent-stream-store.ts`、`agent-stream-sse.ts`、`apps/web/src/agent-stream.ts`。

@@ -47,7 +47,9 @@ flowchart LR
 | 时间建议 | 显示机器核验状态、完整结构化时间表、冲突、限制和来源版本 | 只覆盖所列来源；来源变化降级，模型自称“无冲突”不授予通过 |
 | 写入与批准 | 沿用原有回执、确认和失败状态 | 工具调用结束或用户批准不代表业务已提交 |
 
-Desktop 复用这些 Web 组件，但其本机协议、worker、PGlite 与实际包仍需独立验证。Mobile 是独立客户端，不能从共享类型推导它已有相同流式或卡片交互。
+Desktop 复用这些 Web 组件，但其本机协议、worker、PGlite 与实际包仍需独立验证。**当前独立 Desktop 桥接不透传 `Accept`，API worker 通过 `app.inject` 收集完整响应，再以单个 IPC 消息交回界面，因此共享组件不代表本机模式已支持实时分块 SSE；正式答复使用 JSON 兼容路径。** 显式远程服务模式与 Web 的流式行为仍须按对应入口单独验证。Mobile 是独立客户端，不能从共享类型推导它已有相同流式或卡片交互。
+
+Desktop 本机桥接依据：`apps/desktop/src/api-process.ts` 的请求头白名单和完整 `Response` 构造、`apps/desktop/src/api-worker.ts` 的 `app.inject` 与 `rawPayload` 返回。真正的本机流式传输需增加受控分块桥接、背压、取消和恢复测试，不能仅透传请求头后宣称完成。
 
 主要源码：`apps/web/src/agent-stream.ts`、`stream-reply.tsx`、`worker-cards.tsx`、`worker-title.ts`、`markdown.tsx`、`schedule-verification.tsx`。事件与业务提交合同见[Agent API](../architecture/agent-api.md#流式事件只负责展示最终提交仍是权威结果)；机器核验合同见[受控 Agent](agent-runtime.md#时间建议由应用核验来源与完整方案模型文字不能授予通过状态)。
 
