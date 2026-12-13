@@ -141,7 +141,8 @@ Worker 子任务在父 task 的 `workers` 中保存有界快照，生命周期�
 | task 未取消且旧 task/run/message 租约都已过期 | 不与旧执行竞争提交 |
 | 有固定 runtime snapshot、working context 和剩余累计预算 | 不改原模型/授权，不获得新免费预算 |
 | 最新根 namespace checkpoint 可读取、无 pending writes | 不在部分 graph 写入中重放 |
-| 工具全部受支持且每个调用有完整匹配 output | 未知工具、遗漏或错误输出不可证明安全 |
+| 工具全部受支持且每个调用有唯一匹配 output | 未知工具、遗漏、重复或错误输出不可证明安全，不能用较晚成功掩盖此前 unknown |
+| Worker 委派有唯一匹配、严格有效且成功 completed 的工具结果 | 只复用已完成只读研究与消耗额度；在途、失败、取消或畸形结果不自动重派 |
 | 写工具输出 succeeded，持久 receipt 数量可核对 | 不凭模型“成功”重新执行在途写 |
 | 保存成果有 generated receipt | 不重复创建已存在成果 |
 | automaticRecoveries < 2 | 恢复有界，避免无休止重启循环 |
@@ -150,7 +151,7 @@ Worker 子任务在父 task 的 `workers` 中保存有界快照，生命周期�
 
 显式 retry 也只支持指定失败/中断状态；不会清零原 run 的累计预算。任务 followup、run 和消息层各有自己的可重试条件。
 
-**依据**：`apps/api/src/task-recovery.ts:12–67`、`apps/api/src/agent-runs.ts:45–55,72–74,102–110`、`apps/api/src/background-tasks.ts:255–267,431–444`。
+**依据**：`apps/api/src/task-recovery.ts`、`task-recovery.test.ts`、`packages/agent/src/delegation-tools.ts`、`durable-runtime.ts`、`apps/api/src/agent-runs.ts:45–55,72–74,102–110`、`apps/api/src/background-tasks.ts:255–267,431–444`。真实 Fastify/PGlite 回归覆盖已完成 Worker 续接、旧 owner 拒绝提交、原 Worker/读取结果复用与累计预算；不等于所有操作系统崩溃情形或实际模型的恢复质量已验证。
 
 ## 恢复策略的取舍是宁可显式未知，也不冒险重复写入
 

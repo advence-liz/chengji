@@ -2,6 +2,12 @@ import { randomUUID } from 'node:crypto';
 import { Pool } from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { migratePersonalMemory, PersonalMemoryStore } from './personal-memory.ts';
+import { AIMessage } from '@langchain/core/messages';
+import { fakeModel } from '@langchain/core/testing';
+import { ConversationStore, migrateConversationMemory } from './conversation-store.ts';
+import { createConversationTurn } from './conversation-turn.ts';
+import { localAgentPermit } from './agent-permit.ts';
+import { migrateNotes } from './store.ts';
 
 const database = `personal_memory_test_${randomUUID().replaceAll('-', '')}`;
 const url = new URL(process.env.AI_NOTES_TEST_DATABASE_URL ?? 'postgres://postgres@127.0.0.1:55439/ainotes');
@@ -15,6 +21,8 @@ describe.sequential('personal memory with real Postgres', () => {
   beforeAll(async () => {
     await admin.query(`CREATE DATABASE ${database}`);
     await migratePersonalMemory(pool);
+    await migrateNotes(pool);
+    await migrateConversationMemory(pool);
   });
   afterAll(async () => {
     await pool.end();
@@ -30,6 +38,51 @@ describe.sequential('personal memory with real Postgres', () => {
     try {
       expect(await new PersonalMemoryStore(restartedPool).list(userId)).toEqual([memory]);
     } finally { await restartedPool.end(); }
+  });
+
+  it('uses only confirmed Store values across conversations, refreshes corrections and forgets without erasing history', async () => {
+    const userId = owner();
+    const conversations = new ConversationStore(pool);
+    const suggestion = { key: '旅行偏好', value: '优先博物馆', reason: '用户明确要求记住' };
+    let model = fakeModel().respondWithTools([{ name: 'suggest_personal_memory', args: suggestion }]).respond(new AIMessage('请确认记忆。'));
+    const execute = createConversationTurn({ store: conversations, memories: store, modelFactory: async () => model, acquireAgentPermit: localAgentPermit(), getNote: async () => null });
+    async function turn(id: string, content: string, create = false) {
+      const claim = await conversations.claim(userId, id, { content, requestId: randomUUID() }, create ? { noteId: null } : undefined);
+      const detail = await execute(userId, id, claim);
+      expect(detail.messages.at(-1)?.status).toBe('completed');
+      return detail.messages.at(-1)!;
+    }
+    const firstId = randomUUID();
+    expect(await turn(firstId, '请记住我的旅行偏好是优先博物馆', true)).toMatchObject({ memorySuggestion: suggestion });
+    expect(await store.list(userId)).toEqual([]);
+    const recallId = randomUUID();
+    const searchModel = () => fakeModel().respondWithTools([{ name: 'search_personal_memories', args: { query: '旅行偏好' } }]).respond(new AIMessage('已完成查询。'));
+    const recalled = (memories: { key: string; value: string }[]) => ({ tool: 'search_personal_memories', query: { query: '旅行偏好' }, data: { memories } });
+    model = searchModel();
+    expect((await turn(recallId, '查我的旅行偏好', true)).businessResults).toContainEqual(recalled([]));
+
+    // Explicit confirmation is the only Store write; model suggestions never write it.
+    const saved = await store.create(userId, { key: suggestion.key, value: suggestion.value });
+    model = searchModel();
+    expect((await turn(recallId, '现在查我的旅行偏好')).businessResults).toContainEqual(recalled([{ key: saved.key, value: saved.value }]));
+    const corrected = await store.update(userId, saved.id, { key: saved.key, value: '优先公园', baseRevision: saved.revision });
+    const correctedId = randomUUID();
+    model = searchModel();
+    expect((await turn(correctedId, '更正后查我的旅行偏好', true)).businessResults).toContainEqual(recalled([{ key: corrected.key, value: corrected.value }]));
+    const instruction = '这次优先博物馆，不按以前的公园偏好，也不要修改长期记忆';
+    model = searchModel();
+    expect((await turn(correctedId, instruction)).businessResults).toContainEqual(recalled([{ key: corrected.key, value: corrected.value }]));
+    const envelope = JSON.parse(String(model.calls[0].messages.at(-1)!.content));
+    expect(envelope.instruction).toBe(instruction);
+    expect(JSON.stringify(model.calls.at(-1))).toContain('Current user statements override remembered preferences.');
+    expect(await store.list(userId)).toEqual([corrected]);
+
+    await store.delete(userId, corrected.id, corrected.revision);
+    model = searchModel();
+    expect((await turn(randomUUID(), '忘记后查我的旅行偏好', true)).businessResults).toContainEqual(recalled([]));
+    // A prior conversation retains its historical receipt, not a live Store value.
+    expect((await conversations.detail(userId, recallId)).messages.at(-1)?.businessResults).toContainEqual(recalled([{ key: saved.key, value: saved.value }]));
+    expect(await store.list(userId)).toEqual([]);
   });
 
   it('isolates users and refuses stale updates or deletes without changing saved values', async () => {

@@ -4,6 +4,12 @@ import { describe, expect, it } from 'vitest';
 import { acquireVerificationSlot, manualChecks, runVerification, verificationEnvironment, verificationSteps } from '../scripts/verify.ts';
 
 describe('project verification contract', () => {
+  it('maps completed Worker recovery without enabling paid package acceptance in the default gate',()=>{
+    expect(verificationSteps.find(step=>step.id==='unit')?.flows).toContain('completed-worker-recovery');
+    const desktop=manualChecks.find(check=>check.id==='desktop')?.requirements.join(' ');
+    expect(desktop).toContain('tests/desktop-stream-paid.smoke.ts --paid');expect(desktop).toContain('--reconcile');
+    expect(verificationSteps.some(step=>step.args.some(arg=>arg.includes('desktop-stream-paid')))).toBe(false);
+  });
   it('maps desktop streaming IPC to behavior tests and explicit native acceptance',()=>{
     expect(verificationSteps.find(step=>step.id==='unit')?.flows).toContain('desktop-streaming');
     expect(manualChecks.find(check=>check.id==='desktop')?.requirements.join(' ')).toContain('tests/desktop-stream.smoke.ts');

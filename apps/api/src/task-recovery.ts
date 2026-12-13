@@ -3,23 +3,35 @@ import { JsonPlusSerializer, type Checkpoint } from '@langchain/langgraph-checkp
 import type { PoolClient } from 'pg';
 import { interruptedRunMessage } from './agent-runs.ts';
 import { terminateConversationWorkers } from './conversation-store.ts';
+import { delegationResultSchema, delegationSchema } from '../../../packages/agent/src/delegation-tools.ts';
 
 type Row = Record<string, unknown>;
 export type TaskRecoveryDecision = 'unsupported' | 'waiting' | 'recovered';
 const serializer = new JsonPlusSerializer();
 const workspaceWrites = new Set(['create_note','rename_note','move_note','trash_note','create_folder','edit_note','batch_notes','rename_file','move_file','trash_file','edit_file']);
-const supported = new Set([...workspaceWrites,'semantic_search','list_notes','read_note','read_note_structure','list_folders','list_files','read_file','update_task_plan','update_working_state','suggest_personal_memory','search_personal_memories','append_to_note','undo_note_append','propose_note_changes','ask_user','run_script']);
+const supported = new Set([...workspaceWrites,'semantic_search','list_notes','read_note','read_note_structure','list_folders','list_files','read_file','update_task_plan','update_working_state','suggest_personal_memory','search_personal_memories','append_to_note','undo_note_append','propose_note_changes','ask_user','run_script','delegate_task']);
 
 // Only a clean, fully acknowledged model boundary is eligible. Unknown tool code and in-flight writes are never replayed.
 export function inspectRecoveryBoundary(checkpoint: Checkpoint, pendingWrites: [string,string,unknown][]) {
   if (pendingWrites.length || !Array.isArray(checkpoint.channel_values.messages) || checkpoint.channel_values.messages.length > 256) return null;
   const messages = checkpoint.channel_values.messages as BaseMessage[];
   if (!messages.length || messages.some(message => !BaseMessage.isInstance(message))) return null;
-  const outputs = new Map(messages.filter(isToolMessage).map(message => [message.tool_call_id,message]));
+  const toolMessages=messages.filter(isToolMessage);
+  const outputs = new Map(toolMessages.map(message => [message.tool_call_id,message]));
+  // A later success must not hide an earlier failed/unknown acknowledgement.
+  if(outputs.size!==toolMessages.length)return null;
   let writes = 0; let generated = false;
   for (const message of messages.filter(isAIMessage)) for (const call of message.tool_calls ?? []) {
     const output = call.id && outputs.get(call.id);
     if (!supported.has(call.name) || !output || output.status === 'error' || output.name !== call.name) return null;
+    if(call.name==='delegate_task'){
+      // Restore completed child acknowledgements and their consumed read budget;
+      // never restart an in-flight Worker or infer success from its UI snapshot.
+      if(!delegationSchema.safeParse(call.args).success||typeof output.content!=='string')return null;
+      let parsed:unknown;try{parsed=JSON.parse(output.content);}catch{return null;}
+      const result=delegationResultSchema.safeParse(parsed);
+      if(!result.success||result.data.outcome!=='succeeded'||result.data.status!=='completed'||!result.data.summary.trim()||result.data.code!==undefined)return null;
+    }
     if (workspaceWrites.has(call.name) || call.name === 'run_script') {
       let result: {outcome?:string};
       try { result = JSON.parse(String(output.content)); } catch { return null; }

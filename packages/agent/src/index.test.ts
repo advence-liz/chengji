@@ -5,7 +5,7 @@ import { Client } from 'langsmith';
 import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { textToDocument, type Note } from '../../core/src/index.ts';
+import { textToDocument, type ConversationMessage, type Note } from '../../core/src/index.ts';
 import { LocalFileWorkspace } from '../../local-files/src/index.ts';
 import { generateConversationReply, generateFileProposal, generateNoteProposal } from './index.ts';
 
@@ -46,6 +46,23 @@ describe('persistent conversation model runtime', () => {
     const envelope = JSON.parse(String(model.calls[0].messages.at(-1)!.content));
     expect(envelope.workingState).toMatchObject({ summary: '曾讨论大阪', conditions: { departure: '北京' } });
     expect(JSON.stringify(model.calls[0])).not.toContain('上海');
+  });
+
+  it.each(['missing anchor', 'missing recent message'] as const)('rebuilds a stale checkpoint from the full archive when it has a %s', async missing => {
+    const { compactConversationState } = await import('./index.ts');
+    const history: ConversationMessage[] = Array.from({ length: 7 }, (_, round) => (['user', 'assistant'] as const).map(role => ({ id: `${round}-${role}`, requestId: `turn-${round}`, role, content: round === 0 ? '最早出发地上海' : round === 1 ? '更正出发地杭州' : `继续-${round}`, status: 'completed' as const, error: null, proposal: null, createdAt: '' }))).flat();
+    history[3].businessResults = [{ tool: 'update_working_state', query: { conditions: { departure: '杭州' }, progress: '等待日期' }, data: { scope: 'conversation' } }];
+    const original = structuredClone(history);
+    const previous = { summary: '过期摘要：出发地北京', conditions: { departure: '北京' }, progress: '过期进度', recent: missing === 'missing recent message' ? [{ ...history[0], id: 'absent-message' }] : history.slice(0, 2), throughMessageId: missing === 'missing anchor' ? 'absent-anchor' : history[1].id };
+    const model = fakeModel().respond(new AIMessage('原定上海，已更正为杭州，等待日期。'));
+    const rebuilt = await compactConversationState({ model, previous, history });
+    const envelope = JSON.parse(String(model.calls[0].messages.at(-1)!.content));
+    expect(envelope.previousSummary).toBe('');
+    expect(JSON.parse(envelope.nextArchiveFragment)).toEqual(history.slice(0, 4).map(entry => ({ role: entry.role, content: entry.content, proposal: null, ...(entry.businessResults ? { businessResults: entry.businessResults } : {}) })));
+    expect(rebuilt).toMatchObject({ summary: '原定上海，已更正为杭州，等待日期。', conditions: { departure: '杭州' }, progress: '等待日期', recent: history.slice(4), throughMessageId: history.at(-1)!.id });
+    expect(history).toEqual(original);
+    expect(await compactConversationState({ model, previous: rebuilt, history })).toEqual(rebuilt);
+    expect(model.callCount).toBe(1);
   });
 
   it('compacts only evicted complete turns, rolls the summary forward and never mutates the archive', async () => {
