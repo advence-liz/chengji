@@ -145,7 +145,7 @@ describe.sequential('personal memory with real Postgres', () => {
     for (const input of [
       { key: '登录密码', value: 'synthetic-not-a-real-secret' },
       { key: '支付口令', value: 'synthetic-not-a-real-secret' },
-      { key: '公司访问令牌', value: 'synthetic-not-a-real-secret' },
+      { key: '服务访问令牌', value: 'synthetic-not-a-real-secret' },
       { key: '网页登录密钥', value: 'synthetic-not-a-real-secret' },
       { key: '服务登录', value: 'password=synthetic-not-a-real-secret' },
       { key: 'API key', value: 'synthetic-not-a-real-secret' },
