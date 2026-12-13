@@ -5,7 +5,7 @@ import type { Conversation, ConversationDetail, ConversationMessage, Conversatio
 import { ApiError, errorMessage, request } from './api';
 import { documentToText } from '../../../packages/core/src/index';
 import { diffLines } from './document-diff';
-import { ConversationInsights, MemorySuggestionCard, PersonalMemories } from './personal-memories';
+import { ConversationInsights, MemoryRecallCard, MemorySuggestionCard, PersonalMemories } from './personal-memories';
 import { PersonalSkills, TurnResources, WorkspaceReceipts, WorkspaceResults, type ContextNote } from './personal-skills';
 import { BackgroundTasks, taskStatusLabel } from './background-tasks';
 import { AgentApprovals } from './agent-approvals';
@@ -371,7 +371,7 @@ export function Assistant({ active, blocked, onClose, beforeSend, onNoteChange, 
           {message.id === approvalMessage?.id && <AgentApprovals key={message.requestId} requestId={message.requestId} onChanged={onRunChanged} />}
           {message.role === 'assistant' && <><AgentStreamReply view={streamViews[message.requestId]} parentStatus={message.status}/><ConversationWorkerCards key={`${message.id}:${streamViews[message.requestId]?.generation??0}`} workers={message.workers ?? []} parentStatus={message.status} stream={streamViews[message.requestId]}/></>}
           {message.role === 'assistant' && <ScheduleVerificationCard verification={message.verification}/>}
-          {message.role === 'assistant' && message.businessResults?.filter(result=>!['verify_schedule','schedule_verification'].includes(result.tool)).map((result, index) => <WorkspaceResults key={`${message.id}:${index}`} data={result.data} disabled={busy} onOpenNote={id => action(() => onOpenNote(id))} />)}
+          {message.role === 'assistant' && message.businessResults?.filter(result=>!['verify_schedule','schedule_verification'].includes(result.tool)).map((result, index) => result.tool === 'search_personal_memories' ? <MemoryRecallCard key={`${message.id}:${index}`} data={result.data} /> : <WorkspaceResults key={`${message.id}:${index}`} data={result.data} disabled={busy} onOpenNote={id => action(() => onOpenNote(id))} />)}
           {message.role === 'assistant' && message.status === 'completed' && message.memorySuggestion && <MemorySuggestionCard suggestion={message.memorySuggestion} onManage={() => setExtraView('memory')} />}
           {message.noteChange && <section className="proposal conversation-proposal" aria-label="笔记追加记录"><span className="tag">{message.noteChange.kind === 'undo' ? '撤回已保存' : message.noteChange.undoneBy ? '已撤回' : '已追加到笔记'}</span><p>{message.noteChange.summary}</p>{message.noteChange.kind === 'append' && !message.noteChange.undoneBy && <><p>可撤回这次追加，保留其后补充的内容。原文或追加段已编辑时会停止撤回，不覆盖你的修改。</p><button className="text-button" disabled={busy || posting || running} onClick={() => void action(async () => { await beforeSend(message.noteChange!.noteId); await request(conversationView(`/api/conversations/${detail.conversation.id}/messages/${message.id}/undo`, fullTranscript.current), { method: 'POST' }); })}><RefreshCw size={13} />撤回本次追加</button></>}</section>}
           {message.proposal && <ProposalCard proposal={message.proposal} active={active} contextId={context?.id ?? null} busy={busy} onAccept={() => action(() => onAccept(message.proposal!))} onReject={() => action(async () => { await request(`/api/proposals/${message.proposal!.id}/reject`, { method: 'POST' }); })} />}

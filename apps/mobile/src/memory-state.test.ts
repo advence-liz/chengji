@@ -7,6 +7,13 @@ const memory: PersonalMemory = { id: 'memory', key: '出发地', value: '上海'
 const message = (id: string, time: string): ConversationMessage => ({ id, requestId: id, role: 'assistant', content: id, status: 'completed', error: null, proposal: null, createdAt: time });
 
 describe('native personal memory and business archive state', () => {
+  it('never saves a deletion suggestion as a new personal memory', async () => {
+    let writes = 0;
+    const api: ConversationApi = async <T,>(): Promise<T> => { writes++; return memory as T; };
+    const suggestion = { action: 'delete' as const, key: '旅行偏好', value: '公园', reason: '明确忘记' };
+    await expect(savePersonalMemory(api, suggestion, null)).rejects.toThrow('删除建议不能保存');
+    expect(writes).toBe(0);
+  });
   it('rejects whitespace and oversized memory fields before a write', () => {
     expect(memoryDraftError({ key: '  ', value: '上海' })).not.toBeNull();
     expect(memoryDraftError({ key: '出发地', value: ' \n' })).not.toBeNull();

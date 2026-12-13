@@ -20,12 +20,18 @@ const baseURL = 'http://127.0.0.1:4325';
 let app: Awaited<ReturnType<typeof createApp>>;
 let directory: string;
 let suggestion = false;
+let forget = false;
+let recall = false;
 
 test.beforeAll(async () => {
   await admin.query(`CREATE DATABASE ${database}`);
   directory = await mkdtemp(join(tmpdir(), 'ai-notes-memory-web-'));
   app = await createApp({ pool, dataDir: directory, baseURL, authSecret: randomUUID() + randomUUID(), allowSignUp: true, registerRoutes: async (instance, services) => {
-    await registerAgentRoutes(instance, services, async () => suggestion
+    await registerAgentRoutes(instance, services, async () => forget
+      ? fakeModel().respondWithTools([{ name: 'suggest_personal_memory', args: { action: 'delete', key: '旅行偏好', value: '优先公园', reason: '用户明确要求忘记' } }]).respond(new AIMessage('请确认删除这条长期记忆。'))
+      : recall
+      ? fakeModel().respondWithTools([{ name: 'search_personal_memories', args: { query: '旅行偏好' } }]).respond(new AIMessage('已查询个人记忆。'))
+      : suggestion
       ? fakeModel().respondWithTools([{ name: 'suggest_personal_memory', args: { key: '旅行偏好', value: '优先安排博物馆', reason: '用户明确要求记住' } }]).respond(new AIMessage('这个偏好需要你确认后才会记住。'))
       : fakeModel().respondWithTools([{ name: 'update_working_state', args: { conditions: { destination: '京都', budget: '8000元' }, progress: '等待确认出发日期' } }]).respond(new AIMessage('京都预算8000元，先确认日期。')));
     await registerStaticWeb(instance, resolve('apps/web/dist'));
@@ -39,7 +45,7 @@ test.afterAll(async () => {
   await admin.end();
   if (directory) await rm(directory, { recursive: true, force: true });
 });
-test.beforeEach(() => { suggestion = false; });
+test.beforeEach(() => { suggestion = false; forget = false; recall = false; });
 
 async function register(page: Page) {
   await page.goto(baseURL);
@@ -230,4 +236,93 @@ test('working state and paged original archive stay readable at phone width', as
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
   const conversation = await page.request.get(`${baseURL}/api/conversations/${id}`).then(response => response.json()) as ConversationDetail;
   expect(conversation.messages).toHaveLength(54);
+});
+
+async function beginForget(page: Page) {
+  forget = true; await register(page);
+  const response = await page.request.post(`${baseURL}/api/memories`, { data: { key: '旅行偏好', value: '优先公园' } });
+  expect(response.status()).toBe(201);
+  const original = await response.json() as PersonalMemory;
+  await send(page, '忘记我的旅行偏好');
+  const card = page.getByRole('region', { name: '待确认个人记忆' });
+  await expect(card.getByRole('button', { name: '确认忘记这条记忆', exact: true })).toBeEnabled();
+  return { original, card };
+}
+
+test('conversational forget shows the actual memory and deletes only after explicit confirmation', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  const { original, card } = await beginForget(page);
+  await expect(card).toContainText('即将忘记'); await expect(card).toContainText('优先公园');
+  await expect(card).toContainText('不会删除原来的聊天和摘要');
+  expect(await page.request.get(`${baseURL}/api/memories`).then(response => response.json())).toEqual([original]);
+  let deletes = 0; let release!: () => void; const gate = new Promise<void>(resolve => { release = resolve; });
+  await page.route('**/api/memories/*', async route => { if (route.request().method() === 'DELETE') { deletes++; expect(route.request().url()).toBe(`${baseURL}/api/memories/${original.id}`); expect(route.request().postDataJSON()).toEqual({ baseRevision: 1 }); await gate; } await route.continue(); });
+  const button = card.getByRole('button', { name: '确认忘记这条记忆', exact: true });
+  await button.scrollIntoViewIfNeeded(); await expect(card.getByText('即将忘记', { exact: true })).toBeInViewport({ ratio: 1 });
+  await page.screenshot({ path: test.info().outputPath('memory-forget-phone.png'), fullPage: true });
+  try { await button.click(); await expect(button).toBeDisabled(); release(); await expect(card).toContainText('已确认删除这条记忆'); expect(deletes).toBe(1); expect(await page.request.get(`${baseURL}/api/memories`).then(response => response.json())).toEqual([]); }
+  finally { release(); }
+  await page.reload(); await expect(card).toContainText('当前没有这条记忆'); expect(deletes).toBe(1);
+  await expect(card).not.toContainText('已确认删除这条记忆');
+  const id = new URL(page.url()).hash.slice('#conversation='.length);
+  const history = await page.request.get(`${baseURL}/api/conversations/${id}`).then(response => response.json()) as ConversationDetail;
+  expect(history.messages.some(message => message.content === '忘记我的旅行偏好')).toBe(true);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+});
+
+test('a stale forget suggestion cannot delete the new revision without review and another confirmation', async ({ page }) => {
+  const { original, card } = await beginForget(page);
+  expect((await page.request.patch(`${baseURL}/api/memories/${original.id}`, { data: { key: original.key, value: '优先河边散步', baseRevision: 1 } })).status()).toBe(200);
+  let deletes = 0; await page.route('**/api/memories/*', async route => { if (route.request().method() === 'DELETE') deletes++; await route.continue(); });
+  const button = card.getByRole('button', { name: '确认忘记这条记忆', exact: true }); await button.click();
+  await expect(card.getByRole('alert')).toContainText('新版本'); await expect(button).toBeDisabled(); expect(deletes).toBe(1);
+  expect(await page.request.get(`${baseURL}/api/memories`).then(response => response.json())).toEqual([expect.objectContaining({ id: original.id, value: '优先河边散步', revision: 2 })]);
+  await card.getByRole('button', { name: '重新核对记忆', exact: true }).click(); await expect(card).toContainText('优先河边散步'); expect(deletes).toBe(1);
+  await button.click(); await expect(card).toContainText('已确认删除这条记忆'); expect(deletes).toBe(2);
+});
+
+test('forget never creates missing memories or claims that a missing entry was confirmed deleted', async ({ page }) => {
+  forget = true; await register(page); let writes = 0;
+  await page.route('**/api/memories{,/**}', async route => { if (route.request().method() !== 'GET') writes++; await route.continue(); });
+  await send(page, '忘记我的旅行偏好'); const card = page.getByRole('region', { name: '待确认个人记忆' });
+  await expect(card).toContainText('当前没有这条记忆'); await expect(card.getByRole('button', { name: '确认忘记这条记忆', exact: true })).toHaveCount(0);
+  await expect(card.getByRole('button', { name: '确认记住', exact: true })).toHaveCount(0); await expect(card).not.toContainText('已确认删除'); expect(writes).toBe(0);
+});
+
+test('a replaced same-key memory is not deleted by the stale forget target', async ({ page }) => {
+  const { original, card } = await beginForget(page);
+  expect((await page.request.delete(`${baseURL}/api/memories/${original.id}`, { data: { baseRevision: 1 } })).status()).toBe(204);
+  const replacement = await page.request.post(`${baseURL}/api/memories`, { data: { key: original.key, value: '新偏好：城市步行' } }).then(response => response.json()) as PersonalMemory;
+  let deletes = 0; await page.route('**/api/memories/*', async route => { if (route.request().method() === 'DELETE') deletes++; await route.continue(); });
+  await card.getByRole('button', { name: '确认忘记这条记忆', exact: true }).click(); await expect(card.getByRole('alert')).toContainText('不存在'); expect(deletes).toBe(1);
+  expect(await page.request.get(`${baseURL}/api/memories`).then(response => response.json())).toEqual([replacement]);
+  await card.getByRole('button', { name: '重新核对记忆', exact: true }).click(); await expect(card).toContainText(replacement.value); expect(deletes).toBe(1);
+  await card.getByRole('button', { name: '确认忘记这条记忆', exact: true }).click(); await expect(card).toContainText('已确认删除这条记忆'); expect(deletes).toBe(2);
+});
+
+test('failed forget lookup and uncertain delete require explicit review, never automatic retries', async ({ page }) => {
+  forget = true; await register(page); const original = await page.request.post(`${baseURL}/api/memories`, { data: { key: '旅行偏好', value: '优先公园' } }).then(response => response.json()) as PersonalMemory;
+  let failed = false, deletes = 0;
+  await page.route('**/api/memories', async route => { if (route.request().method() === 'GET' && !failed) { failed = true; await route.fulfill({ status: 503, contentType: 'application/json', body: JSON.stringify({ message: '合成记忆读取失败' }) }); return; } await route.continue(); });
+  await send(page, '忘记我的旅行偏好'); const card = page.getByRole('region', { name: '待确认个人记忆' });
+  await expect(card.getByRole('alert')).toContainText('读取失败'); const button = card.getByRole('button', { name: '确认忘记这条记忆', exact: true }); await expect(button).toBeDisabled();
+  await card.getByRole('button', { name: '重新核对记忆', exact: true }).click(); await expect(card).toContainText(original.value);
+  await page.route('**/api/memories/*', async route => { if (route.request().method() === 'DELETE') { deletes++; await route.abort(); return; } await route.continue(); });
+  await button.click(); await expect(card.getByRole('alert')).toBeVisible(); await expect(button).toBeDisabled(); expect(deletes).toBe(1);
+  expect(await page.request.get(`${baseURL}/api/memories`).then(response => response.json())).toEqual([original]);
+  await page.unroute('**/api/memories/*'); await card.getByRole('button', { name: '重新核对记忆', exact: true }).click(); await expect(button).toBeEnabled();
+  await button.click(); await expect(card).toContainText('已确认删除这条记忆');
+});
+
+test('memory query results show bounded historical matches rather than claiming current memory use', async ({ page }) => {
+  recall = true; await register(page);
+  await page.request.post(`${baseURL}/api/memories`, { data: { key: '旅行偏好', value: '优先公园' } });
+  await send(page, '查一下我的旅行偏好'); const card = page.getByRole('region', { name: '本轮查询到的个人记忆' });
+  await expect(card).toContainText('旅行偏好'); await expect(card).toContainText('优先公园'); await expect(card).toContainText('查询时的内容');
+  await page.reload(); await expect(card).toContainText('优先公园');
+});
+
+test('an empty personal memory query is visible without inventing remembered preferences', async ({ page }) => {
+  recall = true; await register(page); await send(page, '查一下我的旅行偏好');
+  await expect(page.getByRole('region', { name: '本轮查询到的个人记忆' })).toContainText('没有匹配的个人记忆');
 });

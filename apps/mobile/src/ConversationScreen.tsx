@@ -242,7 +242,7 @@ export function ConversationScreen({ visible, api, referenceNote, onClose, onSav
     }
   }
   async function rememberSuggestion(item: ConversationMessage) {
-    if (!item.memorySuggestion || lock.current || confirmedSuggestions[item.id]) return;
+    if (!item.memorySuggestion || item.memorySuggestion.action === 'delete' || lock.current || confirmedSuggestions[item.id]) return;
     const id = view.current.id;
     const token = ++view.current.version;
     lock.current = true; setBusy(true); setError(''); setStatus('');
@@ -255,6 +255,7 @@ export function ConversationScreen({ visible, api, referenceNote, onClose, onSav
   }
   function suggestionCard(item: ConversationMessage) {
     if (item.role !== 'assistant' || item.status !== 'completed' || !item.memorySuggestion) return null;
+    if (item.memorySuggestion.action === 'delete') return <View style={styles.proposal}><Text style={styles.sessionTitle}>建议忘记：{item.memorySuggestion.key}</Text><Text style={styles.caption}>请在个人记忆中核对当前条目后确认删除。不会删除原来的聊天和摘要。</Text><Action label="管理个人记忆" disabled={busy || !!pending} onPress={() => setPersonalMemoriesOpen(true)} /></View>;
     return <View style={styles.proposal}><Text style={styles.sessionTitle}>建议记住：{item.memorySuggestion.key}</Text><Text selectable style={styles.body}>{item.memorySuggestion.value}</Text><Text style={styles.caption}>{item.memorySuggestion.reason}</Text><Text style={styles.caption}>{confirmedSuggestions[item.id] ? '本次已确认保存。可前往个人记忆查看、编辑或删除。' : '不会自动保存。确认后才用于后续对话；已经保存的内容以个人记忆页为准。请勿保存密码或密钥。'}</Text><Action label={confirmedSuggestions[item.id] ? '本次已确认记住' : '确认记住'} disabled={busy || !!pending || !!confirmedSuggestions[item.id]} onPress={() => void rememberSuggestion(item)} /></View>;
   }
   const listed = selectedId ? items.find((item) => item.id === selectedId) : undefined;

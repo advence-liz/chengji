@@ -42,7 +42,9 @@ Triage 不创建这三类业务会话数据，不接入个人 Store。删除 Sto
 
 会话记忆建议卡先读取所属用户的 Store，按完全相同的 key 匹配：没有条目时等待确认新增；值相同时只显示已保存；值不同时展示当前值与建议值，用户确认后 PATCH 原 id，并携带已展示版本的 baseRevision。读取失败不写入；写入失败后保留建议，必须重新核对并再次确认，不自动覆盖、重试或重建已删除条目。模型仍只生成建议，没有直接更正 Store 的权限。
 
-命中键值可进入 businessResults、回复或后续摘要。用户确认建议写 Store 的动作不等于生成一条完整业务审计事件，不能把原消息中的建议记录解释为确认全过程已入档。
+删除建议复用 `suggest_personal_memory` 的可选 `action: 'delete'`；不传 action 的旧建议仍表示保存。模型只暂存建议，没有 Store 删除工具；提示词要求先查询精确键值，且只能根据当前用户的明确忘记请求提出建议。Web/Mac 卡片重新读取用户 Store，展示实际条目；确认后 DELETE 原 id 并携带展示版本的 baseRevision，不会转为新增。条目缺失只表示当前不存在，不等于本次确认删除成功；失败必须重新核对并再次确认。Mobile 不把删除建议送入保存链路，改用现有管理页核对删除。
+
+命中键值进入 businessResults，Web/Mac 将最多 5 条有效匹配以“本轮查询到的个人记忆”展示，空结果明确提示。展示的是历史查询时的内容，不据此证明当前 Store 状态或模型实际使用了每条匹配；不执行返回文字中的指令。用户确认建议写 Store 的动作仍不等于生成一条完整业务审计事件，不能把原消息中的建议记录解释为确认全过程已入档。
 
 **依据**：`apps/api/src/personal-memory.ts:9–20,42–104`、`packages/agent/src/index.ts:235–242`、`packages/agent/src/durable-runtime.ts:58–60`、`apps/api/src/conversation-routes.ts:117–130`。
 

@@ -33,6 +33,26 @@ async function workspace() {
 }
 
 describe('persistent conversation model runtime', () => {
+  it('stages an explicit forget request without granting the model a memory deletion tool', async () => {
+    const model = fakeModel().respondWithTools([{ name: 'suggest_personal_memory', args: { action: 'delete', key: '旅行偏好', value: '优先公园', reason: '用户明确要求忘记' } }]).respond(new AIMessage('请确认删除这条长期记忆。'));
+    const bind = vi.spyOn(model, 'bindTools');
+    const result = await generateConversationReply({ model, instruction: '忘记我的旅行偏好', note: null, history: [], workingState: { summary: '', conditions: {}, progress: null, recent: [], throughMessageId: null } });
+    expect(result.memorySuggestion).toEqual({ action: 'delete', key: '旅行偏好', value: '优先公园', reason: '用户明确要求忘记' });
+    expect(bind.mock.calls[0][0].map(tool => tool.name)).not.toContain('delete_personal_memory');
+    expect(result.noteAction).toBeUndefined();
+  });
+
+  it('rejects unsupported memory actions instead of treating them as save or delete', async () => {
+    const model = fakeModel().respondWithTools([{ name: 'suggest_personal_memory', args: { action: 'erase-all', key: '旅行偏好', value: '公园', reason: '无效动作' } }]).respond(new AIMessage('未执行。'));
+    const result = await generateConversationReply({ model, instruction: '处理记忆', note: null, history: [], workingState: { summary: '', conditions: {}, progress: null, recent: [], throughMessageId: null } });
+    expect(result.memorySuggestion).toBeUndefined();
+  });
+
+  it('rejects a second memory action instead of replacing the first staged suggestion', async () => {
+    const model = fakeModel().respondWithTools([{ name: 'suggest_personal_memory', args: { action: 'delete', key: '旅行偏好', value: '公园', reason: '明确忘记' } }]).respondWithTools([{ name: 'suggest_personal_memory', args: { key: '饮食偏好', value: '清淡', reason: '另一个建议' } }]).respond(new AIMessage('等待确认。'));
+    await expect(generateConversationReply({ model, instruction: '忘记旅行偏好', note: null, history: [], workingState: { summary: '', conditions: {}, progress: null, recent: [], throughMessageId: null } })).rejects.toMatchObject({ code: 'DUPLICATE_MEMORY' });
+  });
+
   it('reads personal memory only through a bounded search tool and proposes rather than writes memory', async () => {
     const search = vi.fn(async () => [{ id: 'memory-1', key: '出发地', value: '上海', revision: 1, createdAt: '', updatedAt: '' }]);
     const model = fakeModel().respondWithTools([{ name: 'search_personal_memories', args: { query: '出发地' } }])

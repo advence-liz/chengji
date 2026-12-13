@@ -6,6 +6,20 @@ import { expect, it, vi } from 'vitest';
 import { textToDocument, type Note } from '../../core/src/index.ts';
 import { generateConversationReply } from './index.ts';
 
+it('preserves a staged forget action across clarification without performing a Store mutation', async () => {
+  const checkpointer = new MemorySaver(); const threadId = randomUUID();
+  const input = { instruction: '忘记旅行偏好并确认后续日期', note: null, history: [], workingState: { summary: '', conditions: {}, progress: null, recent: [], throughMessageId: null } };
+  const model = fakeModel().respondWithTools([{ name: 'suggest_personal_memory', args: { action: 'delete', key: '旅行偏好', value: '公园', reason: '明确要求忘记' } }]).respondWithTools([{ name: 'ask_user', args: { question: '哪天出发？' } }]);
+  let pending: { pending: { id: string }; messages: never[] } | undefined;
+  try { await generateConversationReply({ ...input, model, durable: { checkpointer, threadId } }); }
+  catch (error) { pending = (error as { suspension: typeof pending }).suspension; if (!pending) throw error; }
+  expect(pending).toBeDefined(); if (!pending) throw new Error('Expected suspension');
+  const resumed = fakeModel().respond(new AIMessage('仍等待确认删除记忆。'));
+  const result = await generateConversationReply({ ...input, model: resumed, durable: { checkpointer, threadId, existingToolMessages: pending.messages, resume: { pendingId: pending.pending.id, answer: '周六' } } });
+  expect(result.memorySuggestion).toEqual({ action: 'delete', key: '旅行偏好', value: '公园', reason: '明确要求忘记' });
+  expect(resumed.callCount).toBe(1);
+});
+
 it('restores completed delegation reads and quotas without rerunning workers after clarification', async () => {
   const checkpointer = new MemorySaver(); const threadId = randomUUID();
   const execute = vi.fn(async () => ({ outcome: 'succeeded', items: [] }));

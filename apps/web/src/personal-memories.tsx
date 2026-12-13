@@ -79,7 +79,11 @@ export function PersonalMemories({ onClose }: { onClose(): void }) {
 
 export function MemorySuggestionCard({ suggestion, onManage }: { suggestion: MemorySuggestion; onManage(): void }) {
   const [existing, setExisting] = useState<PersonalMemory | null>(null);
-  const [loadedFor, setLoadedFor] = useState<{ key: string; value: string } | null>(null);
+  const [loadedFor, setLoadedFor] = useState<{ key: string; value: string; action: 'save' | 'delete' } | null>(null);
+  const [deleted, setDeleted] = useState(false);
+  const action = suggestion.action ?? 'save';
+  const forgetting = action === 'delete';
+  const supportedAction = action === 'save' || forgetting;
   const [loading, setLoading] = useState(true);
   const [needsReview, setNeedsReview] = useState(true);
   const [refresh, setRefresh] = useState(0);
@@ -88,27 +92,32 @@ export function MemorySuggestionCard({ suggestion, onManage }: { suggestion: Mem
   const lock = useRef(false);
   const mounted = useRef(true);
   const generation = useRef(0);
-  const ready = loadedFor?.key === suggestion.key && loadedFor.value === suggestion.value;
-  const saved = ready && existing?.key === suggestion.key && existing.value === suggestion.value;
+  const ready = loadedFor?.key === suggestion.key && loadedFor.value === suggestion.value && loadedFor.action === action;
+  const saved = !forgetting && ready && existing?.key === suggestion.key && existing.value === suggestion.value;
   useEffect(() => {
     mounted.current = true;
     const version = ++generation.current;
     const controller = new AbortController();
-    setLoading(true); setNeedsReview(true); setLoadedFor(null); setExisting(null); setError('');
+    setLoading(true); setNeedsReview(true); setLoadedFor(null); setExisting(null); setDeleted(false); setError('');
     void request<PersonalMemory[]>('/api/memories', { signal: controller.signal }).then(entries => {
       if (!mounted.current || generation.current !== version) return;
       setExisting(entries.find(entry => entry.key === suggestion.key) ?? null);
-      setLoadedFor({ key: suggestion.key, value: suggestion.value }); setNeedsReview(false);
+      setLoadedFor({ key: suggestion.key, value: suggestion.value, action }); setNeedsReview(false);
     }).catch(reason => {
       if (mounted.current && generation.current === version && !controller.signal.aborted) setError(memoryError(reason));
     }).finally(() => { if (mounted.current && generation.current === version) setLoading(false); });
     return () => { mounted.current = false; ++generation.current; controller.abort(); };
-  }, [suggestion.key, suggestion.value, refresh]);
+  }, [suggestion.key, suggestion.value, action, refresh]);
   async function confirm() {
-    if (lock.current || saved || loading || needsReview || !ready) return;
+    if (lock.current || saved || loading || needsReview || !ready || !supportedAction || (forgetting && !existing)) return;
     const version = generation.current;
     lock.current = true; setBusy(true); setError('');
     try {
+      if (forgetting && existing) {
+        await request<void>(`/api/memories/${existing.id}`, { method: 'DELETE', body: JSON.stringify({ baseRevision: existing.revision }) });
+        if (mounted.current && generation.current === version) { setExisting(null); setDeleted(true); }
+        return;
+      }
       const stored = await request<PersonalMemory>(existing ? `/api/memories/${existing.id}` : '/api/memories', { method: existing ? 'PATCH' : 'POST', body: JSON.stringify({ key: suggestion.key, value: suggestion.value, ...(existing ? { baseRevision: existing.revision } : {}) }) });
       if (!stored || stored.key !== suggestion.key || stored.value !== suggestion.value || (existing && stored.id !== existing.id)) throw new Error('保存结果尚未确认，请重新核对个人记忆。');
       if (mounted.current && generation.current === version) setExisting(stored);
@@ -123,7 +132,29 @@ export function MemorySuggestionCard({ suggestion, onManage }: { suggestion: Mem
     if (busy || loading) return;
     setLoading(true); setNeedsReview(true); setLoadedFor(null); setRefresh(value => value + 1);
   }
-  return <section className="memory-suggestion" aria-label="待确认个人记忆"><span className="tag">{saved ? '已保存到个人记忆' : existing ? '待确认的记忆更正' : '待确认的个人记忆'}</span><h3>{suggestion.key}</h3>{existing && !saved ? <div className="memory-conflict" aria-label="记忆更正对照"><p><strong>{needsReview || !ready ? '上次核对的值' : '当前已确认'}</strong>{existing.value}</p><p><strong>建议改为</strong>{suggestion.value}</p></div> : <p>{suggestion.value}</p>}<small>{suggestion.reason}</small>{!saved && <p className="memory-explanation">{existing ? '确认后将更正这条长期记忆；原来的聊天和摘要仍保留。' : '确认后，助手才会在其他对话中按需使用。'}</p>}{loading && <p className="memory-explanation" role="status">正在核对个人记忆…</p>}{error && <p className="inline-error" role="alert">{error}</p>}<div className="memory-actions">{!saved && <button className="secondary-button" disabled={busy || loading || needsReview || !ready} onClick={() => void confirm()}>{busy ? <Loader2 size={13} className="spin" /> : null}{existing ? '确认更正记忆' : '确认记住'}</button>}<button className="text-button" disabled={busy || loading} onClick={review}>重新核对记忆</button><button className="text-button" disabled={busy} onClick={onManage}>管理个人记忆</button></div></section>;
+  const absent = forgetting && ready && !needsReview && !loading && !existing;
+  return <section className="memory-suggestion" aria-label="待确认个人记忆">
+    <span className="tag">{forgetting ? absent ? deleted ? '已确认删除这条记忆' : '当前没有这条记忆' : '待确认的记忆删除' : saved ? '已保存到个人记忆' : existing ? '待确认的记忆更正' : '待确认的个人记忆'}</span>
+    <h3>{suggestion.key}</h3>
+    {forgetting ? existing && <div className="memory-conflict"><p><strong>{needsReview || !ready ? '上次核对的值' : '即将忘记'}</strong>{existing.value}</p></div> : existing && !saved ? <div className="memory-conflict" aria-label="记忆更正对照"><p><strong>{needsReview || !ready ? '上次核对的值' : '当前已确认'}</strong>{existing.value}</p><p><strong>建议改为</strong>{suggestion.value}</p></div> : <p>{suggestion.value}</p>}
+    <small>{suggestion.reason}</small>
+    {forgetting ? <p className="memory-explanation">{absent ? '当前个人记忆中没有这条记忆。' : '确认后将删除上方这条长期记忆。'}不会删除原来的聊天和摘要，也不会清除已经出现的回复副本。</p> : !saved && <p className="memory-explanation">{existing ? '确认后将更正这条长期记忆；原来的聊天和摘要仍保留。' : '确认后，助手才会在其他对话中按需使用。'}</p>}
+    {loading && <p className="memory-explanation" role="status">正在核对个人记忆…</p>}
+    {error && <p className="inline-error" role="alert">{error}</p>}
+    {!supportedAction && <p className="inline-error" role="alert">不支持的记忆操作，请到个人记忆中核对。</p>}
+    <div className="memory-actions">
+      {!saved && !absent && <button className="secondary-button" disabled={busy || loading || needsReview || !ready || !supportedAction || (forgetting && !existing)} onClick={() => void confirm()}>{busy ? <Loader2 size={13} className="spin" /> : null}{forgetting ? '确认忘记这条记忆' : existing ? '确认更正记忆' : '确认记住'}</button>}
+      <button className="text-button" disabled={busy || loading} onClick={review}>重新核对记忆</button><button className="text-button" disabled={busy} onClick={onManage}>管理个人记忆</button>
+    </div>
+  </section>;
+}
+
+export function MemoryRecallCard({ data }: { data: unknown }) {
+  if (!data || typeof data !== 'object' || !('memories' in data) || !Array.isArray(data.memories)) return null;
+  const entries = data.memories.slice(0, 5);
+  const memories = entries.filter((entry): entry is Pick<PersonalMemory, 'key' | 'value'> => Boolean(entry && typeof entry === 'object' && typeof entry.key === 'string' && entry.key.trim() && entry.key.length <= 80 && typeof entry.value === 'string' && entry.value.trim() && entry.value.length <= 1000));
+  if (memories.length !== entries.length) return null;
+  return <section className="memory-suggestion" aria-label="本轮查询到的个人记忆"><span className="tag">个人记忆查询</span>{memories.length ? memories.map((memory, index) => <div className="memory-conflict" key={index}><p><strong>{memory.key}</strong>{memory.value}</p></div>) : <p>没有匹配的个人记忆。</p>}<p className="memory-explanation">这是本轮查询时的内容，不代表当前仍保存，也不保证回复采用了每一条。</p></section>;
 }
 
 export function ConversationInsights({ id, mode, onClose }: { id: string; mode: 'state' | 'archive'; onClose(): void }) {

@@ -40,6 +40,20 @@ describe.sequential('durable conversation working state and complete archive', (
     await admin.end();
   });
 
+  it('persists a forget suggestion and historical query without treating either as a Store mutation', async () => {
+    const { id, claim } = await start('忘记旅行偏好');
+    const memorySuggestion = { action: 'delete' as const, key: '旅行偏好', value: '公园', reason: '明确忘记' };
+    const businessResults = [{ tool: 'search_personal_memories', query: { query: '旅行偏好' }, data: { memories: [{ key: '旅行偏好', value: '公园' }] } }];
+    await store.complete(alice, id, claim, { content: '请确认删除。', memorySuggestion, businessResults });
+    const reopened = new Pool({ connectionString: url.toString() });
+    try {
+      const restored = new ConversationStore(reopened);
+      expect((await restored.detail(alice, id)).messages.at(-1)).toMatchObject({ memorySuggestion, businessResults });
+      expect((await restored.archive(alice, id)).items.at(-1)).toMatchObject({ memorySuggestion, businessResults });
+      await expect(restored.detail(bob, id)).rejects.toMatchObject({ status: 404 });
+    } finally { await reopened.end(); }
+  });
+
   it('persists five complete turns and rolling summary across database reconnection without deleting the archive', async () => {
     const { id, claim } = await start('第一轮出发地为上海');
     let current = claim;

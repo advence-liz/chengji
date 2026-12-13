@@ -4,6 +4,10 @@ import { describe, expect, it } from 'vitest';
 import { acquireVerificationSlot, manualChecks, runVerification, verificationEnvironment, verificationSteps } from '../scripts/verify.ts';
 
 describe('project verification contract', () => {
+  it('maps conversational forget and memory query visibility to browser and explicit Desktop acceptance', () => {
+    expect(verificationSteps.find(step => step.id === 'web-browser')?.flows).toEqual(expect.arrayContaining(['memory-forget', 'memory-query-visibility']));
+    expect(manualChecks.find(check => check.id === 'desktop')?.requirements.join(' ')).toContain('tests/desktop-memory-correction.smoke.ts --forget');
+  });
   it('maps conversational memory correction to real browser and explicit packaged acceptance',()=>{
     expect(verificationSteps.find(step=>step.id==='web-browser')?.flows).toContain('memory-correction');
     expect(manualChecks.find(check=>check.id==='desktop')?.requirements.join(' ')).toContain('tests/desktop-memory-correction.smoke.ts');
