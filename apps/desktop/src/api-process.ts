@@ -4,7 +4,7 @@ import { fork, type ChildProcess } from 'node:child_process';
 import { closeSync, constants, fchmodSync, fsyncSync, mkdirSync, openSync, writeSync } from 'node:fs';
 import { dirname } from 'node:path';
 import type { HTTPMethods } from 'fastify';
-import type { ApiRequest, ApiResponse } from './api-worker.ts';
+import type { ApiRequest, ApiResponse, ApiWorkerMessage, ApiStreamStart, ApiStreamChunk } from './api-worker.ts';
 
 import { assertRuntimeStopped, runtimePidFile } from './workspace-transfer.ts';
 
@@ -16,7 +16,17 @@ function persistRuntimePid(profile: string, pid: number | undefined) {
   finally { closeSync(descriptor); }
 }
 
-type Pending = { resolve(response: ApiResponse): void; reject(error: Error): void; finish(): void };
+const streamChunkBytes = 64 * 1024;
+type RuntimeResponse = ApiResponse | Response;
+type StreamState = {
+  controller?: ReadableStreamDefaultController<Uint8Array>;
+  ownsExecution: boolean; executionDone: boolean; ended: boolean;
+  nextSequence: number; awaitingChunk: boolean; pullPromise?: Promise<void>; finishPull?: () => void;
+};
+type Pending = {
+  resolve(response: RuntimeResponse): void; reject(error: Error): void; finish(): void;
+  disconnected: boolean; persistent: boolean; streamRequested: boolean; operationDone: boolean; stream?: StreamState;
+};
 export class LocalRuntimeProcess {
   private pending = new Map<number, Pending>();
   private nextId = 0;
@@ -37,11 +47,9 @@ export class LocalRuntimeProcess {
       const failed = () => { clearTimeout(timer); reject(new Error('本地空间未能启动')); };
       child.once('error', failed);
       child.once('exit', failed);
-      child.on('message', (message: ApiResponse | { kind: 'ready' }) => {
+      child.on('message', (message: ApiWorkerMessage | { kind: 'ready' }) => {
         if (message.kind === 'ready') { clearTimeout(timer); child.removeListener('error', failed); child.removeListener('exit', failed); resolve(); return; }
-        const item = instance.pending.get(message.id);
-        if (!item) return;
-        item.finish(); item.resolve(message);
+        instance.receive(message);
       });
     });
     child.on('error', () => instance.fail());
@@ -54,16 +62,118 @@ export class LocalRuntimeProcess {
     await ready;
     return instance;
   }
+  private finishStream(item: Pending) {
+    const stream = item.stream;
+    if (stream?.ended && (!stream.ownsExecution || stream.executionDone)) item.finish();
+  }
+  private settlePull(stream: StreamState) {
+    stream.awaitingChunk = false;
+    stream.finishPull?.(); stream.finishPull = undefined; stream.pullPromise = undefined;
+  }
+  private detachStream(id: number, item: Pending, error?: Error) {
+    const stream = item.stream;
+    if (!stream || stream.ended) return;
+    stream.ended = true; this.settlePull(stream);
+    if (error) { try { stream.controller?.error(error); } catch { /* Reader already closed. */ } }
+    if (this.child.connected) this.child.send({ kind: 'stream-cancel', id }, () => undefined);
+    this.finishStream(item);
+  }
+  private pullStream(id: number, item: Pending): Promise<void> {
+    const stream = item.stream!;
+    if (stream.ended || item.disconnected) return Promise.resolve();
+    if (stream.awaitingChunk) return stream.pullPromise!;
+    stream.awaitingChunk = true;
+    stream.pullPromise = new Promise(resolve => { stream.finishPull = resolve; });
+    const pending = stream.pullPromise;
+    if (!this.child.connected) this.detachStream(id, item, new Error('本地流式连接已关闭'));
+    else this.child.send({ kind: 'stream-pull', id, sequence: stream.nextSequence }, error => {
+      if (error && this.pending.get(id) === item) this.detachStream(id, item, new Error('本地流式读取失败'));
+    });
+    return pending;
+  }
+  private startStream(message: ApiStreamStart, item: Pending) {
+    if (!item.streamRequested || item.stream) {
+      const error = new Error('本地流式响应无效'); item.reject(error);
+      if (item.stream) this.detachStream(message.id, item, error); else item.finish();
+      return;
+    }
+    if (!Number.isInteger(message.status) || message.status < 200 || message.status > 599 || typeof message.ownsExecution !== 'boolean' || typeof message.executionDone !== 'boolean' || !message.headers || typeof message.headers !== 'object' || Array.isArray(message.headers) || Object.values(message.headers).some(value => typeof value !== 'string')) {
+      item.disconnected = true; item.reject(new Error('本地流式响应无效'));
+      if (this.child.connected) this.child.send({ kind: 'stream-cancel', id: message.id }, () => undefined);
+      if (!item.persistent || item.operationDone) item.finish();
+      return;
+    }
+    const stream: StreamState = { ownsExecution: message.ownsExecution, executionDone: message.executionDone || item.operationDone, ended: false, nextSequence: 1, awaitingChunk: false };
+    item.stream = stream;
+    if (item.disconnected) { this.detachStream(message.id, item); return; }
+    try {
+      const body = [204,205,304].includes(message.status) ? null : new ReadableStream<Uint8Array>({
+        start: controller => { stream.controller = controller; },
+        pull: () => this.pullStream(message.id, item),
+        cancel: () => { this.detachStream(message.id, item); },
+      }, { highWaterMark: streamChunkBytes, size: chunk => chunk.byteLength });
+      const response = new Response(body, { status: message.status, headers: message.headers });
+      item.resolve(response);
+      if (!body) this.detachStream(message.id, item);
+    } catch {
+      const error = new Error('本地流式响应无效'); item.reject(error); this.detachStream(message.id, item, error);
+    }
+  }
+  private chunkStream(message: ApiStreamChunk, item: Pending) {
+    const stream = item.stream;
+    if (!stream || stream.ended) return;
+    if (!stream.awaitingChunk || message.sequence !== stream.nextSequence || !(message.body instanceof Uint8Array) || !message.body.byteLength || message.body.byteLength > streamChunkBytes) {
+      this.detachStream(message.id, item, new Error('本地流式响应无效')); return;
+    }
+    stream.nextSequence++;
+    try { stream.controller!.enqueue(new Uint8Array(message.body)); }
+    catch { this.detachStream(message.id, item, new Error('本地流式读取已关闭')); return; }
+    this.settlePull(stream);
+  }
+  private receive(message: ApiWorkerMessage) {
+    if (!message || typeof message !== 'object' || message.kind === 'ready' || !Number.isSafeInteger(message.id) || message.id <= 0) return;
+    const item = this.pending.get(message.id);
+    if (!item) return;
+    switch (message.kind) {
+      case 'response':
+        if (item.stream) this.detachStream(message.id, item, new Error('本地流式响应无效'));
+        else { item.finish(); item.resolve(message); }
+        break;
+      case 'stream-start': this.startStream(message, item); break;
+      case 'stream-chunk': this.chunkStream(message, item); break;
+      case 'stream-end': {
+        const stream = item.stream;
+        if (!stream) return;
+        if (!stream.ended) { stream.ended = true; this.settlePull(stream); try { stream.controller?.close(); } catch { /* Reader already closed. */ } }
+        this.finishStream(item); break;
+      }
+      case 'stream-operation-end':
+        item.operationDone = true;
+        if (item.stream) { item.stream.executionDone = true; this.finishStream(item); }
+        else if (item.disconnected) item.finish();
+        break;
+      case 'stream-error': {
+        const error = new Error('本地流式读取失败');
+        if (item.stream) this.detachStream(message.id, item, error);
+        else { item.disconnected = true; item.reject(error); if (!item.persistent || item.operationDone) item.finish(); }
+        break;
+      }
+    }
+  }
   private fail() {
     this.stopped = true;
-    this.lifetime.abort(new Error('本地空间已关闭，请重新打开应用'));
-    for (const item of [...this.pending.values()]) { item.finish(); item.reject(new Error('本地空间已关闭，请重新打开应用')); }
+    const error = new Error('本地空间已关闭，请重新打开应用');
+    this.lifetime.abort(error);
+    for (const item of [...this.pending.values()]) {
+      if (item.stream) { item.stream.ended = true; this.settlePull(item.stream); try { item.stream.controller?.error(error); } catch { /* Reader already closed. */ } }
+      item.finish(); item.reject(error);
+    }
   }
   private send(message: Omit<ApiRequest, 'id'> | { kind: 'configure'; key: string | null } | {kind:'diagnostic';requestId:string;event:AgentDiagnostic}, signal: AbortSignal, disconnectSignal?: AbortSignal, onFinish?: () => void) {
     if (this.stopped || !this.child.connected) { onFinish?.(); return Promise.reject(new Error('本地空间未连接')); }
     if (signal.aborted) { onFinish?.(); return Promise.reject(signal.reason); }
     const id = ++this.nextId;
-    return new Promise<ApiResponse>((resolve, reject) => {
+    return new Promise<RuntimeResponse>((resolve, reject) => {
       let finished = false;
       const finish = () => {
         if (finished) return;
@@ -73,9 +183,22 @@ export class LocalRuntimeProcess {
         this.pending.delete(id);
         onFinish?.();
       };
-      const cancel = () => { finish(); if (this.child.connected) this.child.send({ kind: 'cancel', id }, () => undefined); reject(signal.reason); };
-      const disconnect = () => { if (signal.aborted) cancel(); else reject(disconnectSignal?.reason); };
-      this.pending.set(id, { resolve, reject, finish });
+      const cancel = () => {
+        if (item.stream && !item.stream.ended) {
+          item.stream.ended = true; this.settlePull(item.stream);
+          try { item.stream.controller?.error(signal.reason); } catch { /* Reader already closed. */ }
+        }
+        // Aborting a client wait is not proof that an owned execution settled.
+        // Runtime shutdown may release locally because no further admission is possible.
+        if (!item.stream?.ownsExecution || item.stream.executionDone || this.stopped) finish();
+        if (this.child.connected) this.child.send({ kind: 'cancel', id }, () => undefined); reject(signal.reason);
+      };
+      const disconnect = () => {
+        if (signal.aborted) cancel();
+        else { item.disconnected = true; if (item.stream) this.detachStream(id, item, disconnectSignal?.reason); reject(disconnectSignal?.reason); }
+      };
+      const item: Pending = { resolve, reject, finish, disconnected: false, persistent: !!disconnectSignal, streamRequested: message.kind === 'request' && !!message.stream, operationDone: false };
+      this.pending.set(id, item);
       signal.addEventListener('abort', cancel, { once: true });
       disconnectSignal?.addEventListener('abort', disconnect, { once: true });
       this.child.send({ ...message, id }, error => { if (error) { finish(); reject(new Error('本地操作发送失败')); } });
@@ -144,8 +267,12 @@ export class LocalRuntimeProcess {
       const headers: Record<string, string> = { origin: 'app://notes' };
       for (const name of ['content-type', 'range']) if (request.headers.has(name)) headers[name] = request.headers.get(name)!;
       const persistent = request.method === 'POST' && /^\/api\/conversations(?:\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\/messages)?$/i.test(url.pathname);
+      const replay = request.method === 'GET' && /^\/api\/conversations\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\/requests\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\/stream$/i.test(url.pathname);
+      const streaming = (persistent || replay) && !!request.headers.get('accept')?.toLowerCase().includes('text/event-stream');
+      if (streaming) headers.accept = request.headers.get('accept')!;
       dispatched = true;
-      const response = await this.send({ kind: 'request', method: request.method as HTTPMethods, url: `${url.pathname}${url.search}`, headers, body }, persistent ? AbortSignal.any([this.lifetime.signal, deadline.signal]) : signal, persistent ? request.signal : undefined, finish);
+      const response = await this.send({ kind: 'request', method: request.method as HTTPMethods, url: `${url.pathname}${url.search}`, headers, body, ...(streaming ? { stream: true } : {}) }, persistent ? AbortSignal.any([this.lifetime.signal, deadline.signal]) : signal, persistent ? request.signal : undefined, finish);
+      if (response instanceof Response) return response;
       return new Response(response.status === 204 || request.method === 'HEAD' ? null : new Uint8Array(response.body), { status: response.status, headers: response.headers });
     } finally { if (!dispatched) finish(); }
   }

@@ -41,6 +41,7 @@ export type ApiServices = {
   workerReady?: () => boolean;
   semanticSearch?: WorkspaceSemanticSearch;
   requestSignal(request: FastifyRequest): AbortSignal | undefined;
+  observeExecution?(request: FastifyRequest, execution: Promise<unknown>): void;
   requireUser(request: FastifyRequest): Promise<string>;
   getNote(userId: string, noteId: string): Promise<Note>;
   createProposal(userId: string, noteId: string, input: ProposalInput): Promise<Proposal>;
@@ -49,6 +50,7 @@ export type AppOptions = {
   pool?: Pool;
   localIdentity?: { id: string; name: string; email: string };
   requestSignal?(request: FastifyRequest): AbortSignal | undefined;
+  observeExecution?(request: FastifyRequest, execution: Promise<unknown>): void;
   databaseUrl?: string;
   dataDir?: string;
   authSecret?: string;
@@ -156,7 +158,7 @@ export async function createApp(options: AppOptions = {}) {
     if (!session || (policy && !await policy.admits(session.user.id))) throw new DomainError('UNAUTHORIZED', '请先登录', 401);
     return session.user.id;
   };
-  const services: ApiServices = { pool, dataDir, acquireAgentPermit: localIdentity ? localAgentPermit() : postgresAgentPermit(pool), requestSignal: options.requestSignal ?? (() => undefined), requireUser, getNote: store.getNote.bind(store), createProposal: store.createProposal.bind(store) };
+  const services: ApiServices = { pool, dataDir, acquireAgentPermit: localIdentity ? localAgentPermit() : postgresAgentPermit(pool), requestSignal: options.requestSignal ?? (() => undefined), observeExecution: options.observeExecution, requireUser, getNote: store.getNote.bind(store), createProposal: store.createProposal.bind(store) };
   const runtimeManagement = services.runtimeManagement = registerRuntimeManagement(app, { pool, requireUser, toolRegistry: agentToolRegistry, promptDefinitions: agentPromptDefinitions, defaults: { ...defaultRuntimeConfig, provider: process.env.AI_NOTES_MODEL_PROVIDER === 'deepseek' ? 'deepseek' : 'anthropic', model: process.env.AI_NOTES_MODEL?.trim() || (process.env.AI_NOTES_MODEL_PROVIDER === 'deepseek' ? 'deepseek-flash' : 'claude-opus-5-5') }, workerReady: () => services.workerReady?.() ?? false });
   registerSkillPackageRoutes(app, { pool, requireUser, tools: async userId => agentToolRegistry.available({ allowWrites: true, disabledTools: (await runtimeManagement.snapshot(userId)).disabledTools }).map(tool => tool.name), engine: 'langchain' });
   app.decorate('aiNotes', services);

@@ -47,9 +47,34 @@ flowchart LR
 | 时间建议 | 显示机器核验状态、完整结构化时间表、冲突、限制和来源版本 | 只覆盖所列来源；来源变化降级，模型自称“无冲突”不授予通过 |
 | 写入与批准 | 沿用原有回执、确认和失败状态 | 工具调用结束或用户批准不代表业务已提交 |
 
-Desktop 复用这些 Web 组件，但其本机协议、worker、PGlite 与实际包仍需独立验证。**当前独立 Desktop 桥接不透传 `Accept`，API worker 通过 `app.inject` 收集完整响应，再以单个 IPC 消息交回界面，因此共享组件不代表本机模式已支持实时分块 SSE；正式答复使用 JSON 兼容路径。** 显式远程服务模式与 Web 的流式行为仍须按对应入口单独验证。Mobile 是独立客户端，不能从共享类型推导它已有相同流式或卡片交互。
+Desktop 复用这些 Web 组件，本机协议通过受控 IPC 将响应头和正文分块交给界面；不新增 HTTP 监听端口。只有受支持的会话 POST 与事件重放 GET 在协商 SSE 后启用分块路径，普通请求保持原有 JSON 行为。Mobile 是独立客户端，不能从共享类型推导它已有相同流式或卡片交互。
 
-Desktop 本机桥接依据：`apps/desktop/src/api-process.ts` 的请求头白名单和完整 `Response` 构造、`apps/desktop/src/api-worker.ts` 的 `app.inject` 与 `rawPayload` 返回。真正的本机流式传输需增加受控分块桥接、背压、取消和恢复测试，不能仅透传请求头后宣称完成。
+### Desktop 的读取结束与执行结束是两个独立条件
+
+```mermaid
+flowchart TD
+  UI[随包 Web 界面] -->|app 协议请求 / 按需 pull| M[主进程有界 ReadableStream]
+  M -->|stream request / 单个读取额度| W[本机 API worker]
+  W -->|payloadAsStream 注入，不监听端口| API[Fastify 与本机 PGlite]
+  API -->|响应头与可读正文| W
+  W -->|stream-start / 有序分块| M
+  M -->|按需交付正文| UI
+  UI -->|离开页面或关闭读取| C[stream-cancel]
+  C -->|只结束读取器| W
+  API -->|已受理执行的 promise 真正结束| E[stream-operation-end]
+  E -->|标记业务执行结束| G[主进程请求槽]
+  W -->|读取结束或已脱离| G
+  G -->|两项条件均满足才释放| R[可接收下一请求]
+```
+
+*分块读取可以先结束，已受理执行也可以先结束；只有两者都结束才释放持有的请求额度，不把关闭页面当作取消业务。*
+
+- **数据有界**：单块最多 64 KiB，主进程以字节计量队列，worker 只有单个读取额度；序号错误、超长块或异常响应保守终止读取。主进程与 worker 保留八个请求额度，原上传上限不变。
+- **执行有独立生命周期**：关闭读取仅发 `stream-cancel`；已受理 POST 的执行与请求槽保持到实际 promise 结束。用户明确取消任务、模型配置停用、运行时关闭或原有请求期限触发时，仍可中止执行。
+- **兼容路径不删除**：普通 JSON 请求、SSE 协商返回 JSON、事件重放与正式业务回执继续使用；无模型配置时不伪造答复。分块响应不是修改成功凭证。
+- **验证分层**：跨进程行为测试与真实 Electron 开发窗口使用生产 IPC 和测试专用合成 runtime；生产包独立运行另验。合成模型窗口不等于实际 provider、签名或下载产物已验收。
+
+桥接依据：`apps/desktop/src/api-process.ts`、`api-worker-runtime.ts`、`api-worker.ts`、`runtime.ts`、`apps/api/src/conversation-routes.ts`。行为测试：`apps/desktop/src/api-process.test.ts`、`api-worker.test.ts`、`tests/desktop-stream-ipc.test.ts`；显式开发窗口验收：`tests/desktop-stream.smoke.ts`。
 
 主要源码：`apps/web/src/agent-stream.ts`、`stream-reply.tsx`、`worker-cards.tsx`、`worker-title.ts`、`markdown.tsx`、`schedule-verification.tsx`。事件与业务提交合同见[Agent API](../architecture/agent-api.md#流式事件只负责展示最终提交仍是权威结果)；机器核验合同见[受控 Agent](agent-runtime.md#时间建议由应用核验来源与完整方案模型文字不能授予通过状态)。
 

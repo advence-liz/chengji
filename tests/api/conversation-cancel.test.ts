@@ -71,7 +71,11 @@ describe('explicit conversation request cancellation with a bounded synthetic mo
       expect(detail.messages.at(-1)).toMatchObject({content:'',status:'running'});
     } finally {spy.mockRestore(); await app.close(); await pool.end(); await database.close(); await rm(directory,{recursive:true,force:true});}
   });
-  it.each(['create', 'follow-up', 'note'] as const)('cancels active %s work without publishing and releases its permit', async (entrypoint) => {
+  it.each(['create', 'follow-up', 'note', 'stream-create', 'stream-follow-up'] as const)('cancels active %s work without publishing and releases its permit', async (entrypoint) => {
+    const streaming = entrypoint.startsWith('stream-');
+    const creating = entrypoint === 'create' || entrypoint === 'stream-create';
+    const following = entrypoint === 'follow-up' || entrypoint === 'stream-follow-up';
+    const observed = vi.fn();
     const directory = await mkdtemp(join(tmpdir(), 'ai-notes-conversation-cancel-'));
     const database = new PGlite(join(directory, 'postgres'));
     await database.waitReady;
@@ -84,7 +88,7 @@ describe('explicit conversation request cancellation with a bounded synthetic mo
     let pending: Promise<unknown> | undefined;
     try {
       app = await createApp({
-        pool, dataDir: directory, requestSignal: () => controller.signal,
+        pool, dataDir: directory, requestSignal: () => controller.signal, observeExecution: observed,
         localIdentity: { id: 'desktop-local', name: 'Local cancellation test', email: 'cancel@device.invalid' },
         registerRoutes(instance, registered) {
           services = registered;
@@ -96,28 +100,36 @@ describe('explicit conversation request cancellation with a bounded synthetic mo
       const note = created.json<Note>();
       const store = new ConversationStore(pool);
       const id = randomUUID();
-      if (entrypoint === 'follow-up') {
+      if (following) {
         const initial = (await store.claim('desktop-local', id, { requestId: randomUUID(), content: 'Initial retained question' }, { noteId: note.id }))!;
         await store.complete('desktop-local', id, initial, { content: 'Initial retained answer' });
       }
       const turn = { requestId: randomUUID(), content: 'Begin the blocking synthetic generation' };
       pending = app.inject({
-        method: 'POST', url: entrypoint === 'note' ? `/api/notes/${note.id}/agent` : entrypoint === 'create' ? '/api/conversations' : `/api/conversations/${id}/messages`,
-        headers, signal: controller.signal,
-        payload: entrypoint === 'note' ? { instruction: turn.content } : entrypoint === 'create' ? { ...turn, id, noteId: note.id } : turn,
+        method: 'POST', url: entrypoint === 'note' ? `/api/notes/${note.id}/agent` : creating ? '/api/conversations' : `/api/conversations/${id}/messages`,
+        headers: { ...headers, ...(streaming ? { accept: 'text/event-stream' } : {}) }, signal: streaming ? undefined : controller.signal,
+        ...(streaming ? { payloadAsStream: true } : {}),
+        payload: entrypoint === 'note' ? { instruction: turn.content } : creating ? { ...turn, id, noteId: note.id } : turn,
       }).catch(() => undefined);
       await expect.poll(() => model.receivedSignal !== undefined, { timeout: 2000 }).toBe(true);
       await model.started;
+      if (streaming) {
+        expect(observed).toHaveBeenCalledOnce();
+        const response = await pending as Awaited<ReturnType<typeof app.inject>>;
+        expect(response.statusCode).toBe(200);
+        response.stream().destroy(); response.raw.res.destroy();
+        expect(model.receivedSignal?.aborted).toBe(false);
+      }
       controller.abort();
       await expect.poll(() => model.abortObserved, { timeout: 500 }).toBe(true);
       expect(model.receivedSignal!.aborted).toBe(true);
       if (entrypoint !== 'note') {
         await expect.poll(async () => (await store.detail('desktop-local', id)).messages.at(-1)?.status, { timeout: 1500 }).toBe('failed');
         const detail = await store.detail('desktop-local', id);
-        expect(detail.messages).toHaveLength(entrypoint === 'create' ? 2 : 4);
+        expect(detail.messages).toHaveLength(creating ? 2 : 4);
         expect(detail.messages.at(-2)).toMatchObject({ role: 'user', requestId: turn.requestId, content: turn.content, status: 'completed' });
         expect(detail.messages.at(-1)).toMatchObject({ role: 'assistant', requestId: turn.requestId, status: 'failed', content: '', proposal: null, error: expect.any(String) });
-        if (entrypoint === 'follow-up') expect(detail.messages.slice(0, 2).map(message => message.content)).toEqual(['Initial retained question', 'Initial retained answer']);
+        if (following) expect(detail.messages.slice(0, 2).map(message => message.content)).toEqual(['Initial retained question', 'Initial retained answer']);
         expect((await store.workingState('desktop-local', id)).state).toBeNull();
       }
       await pending;

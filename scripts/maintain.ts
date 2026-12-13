@@ -30,7 +30,7 @@ export function checksForModule(id: string): VerificationStep[] {
     api: unit('api', 'apps/api/src', 'tests/api'),
     agent: unit('agent', 'packages/agent'),
     cli: unit('cli', 'apps/cli/src'),
-    desktop: unit('desktop', 'apps/desktop/src', 'tests/desktop-package.test.ts', 'tests/api/desktop-local.test.ts', 'tests/api/runtime-parity.test.ts', 'tests/api/conversation-cancel.test.ts'),
+    desktop: unit('desktop', 'apps/desktop/src', 'tests/desktop-package.test.ts', 'tests/api/desktop-local.test.ts', 'tests/api/runtime-parity.test.ts', 'tests/api/conversation-cancel.test.ts', 'tests/desktop-stream-ipc.test.ts'),
     operations: unit('operations', 'tests/backup.test.ts', 'tests/deployment.test.ts', 'tests/local-launcher.test.ts', 'tests/dev-launcher.test.ts', 'tests/packaging-workflow.test.ts', 'tests/verification.test.ts', 'tests/maintenance.test.ts', 'tests/setup.test.ts', 'tests/portability.test.ts'),
   };
   if (id === 'web') return [gate('types'), gate('lint'), gate('web-build'), gate('web-browser')];

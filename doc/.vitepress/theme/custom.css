@@ -21,6 +21,8 @@
 .vp-doc img { border-radius: 12px; }
 .vp-doc .mermaid { overflow-x: auto; }
 .vp-doc .mermaid svg { max-width: 100%; height: auto; }
+/* Mermaid measures HTML labels at 1.5; prose leading would clip their fixed frames. */
+.vp-doc .mermaid p { line-height: 1.5; }
 @media (max-width: 640px) {
   .vp-doc h1 { font-size: 28px; }
   .vp-doc table { font-size: 13px; }

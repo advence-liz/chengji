@@ -54,6 +54,13 @@ try {
   await navigate('technical/clients.html');
   await page.locator('.vp-doc svg').first().waitFor({ timeout:30000 });
   assert.ok(await page.locator('.vp-doc').innerText().then(text => text.includes('Desktop')));
+  await page.locator('.vp-doc svg').nth(1).waitFor({ timeout:30000 });
+  const ipcLabels = await page.evaluate(() => {
+    const svg = [...document.querySelectorAll('.vp-doc svg')].find(item => item.textContent.includes('stream-operation-end'));
+    return svg ? [...svg.querySelectorAll('foreignObject')].map(frame => ({ text:frame.textContent, frame:frame.getBoundingClientRect().height, content:frame.querySelector('p')?.getBoundingClientRect().height ?? 0 })) : [];
+  });
+  assert.ok(ipcLabels.length > 0, 'Desktop IPC lifecycle diagram must render');
+  assert.deepEqual(ipcLabels.filter(label => label.content > label.frame + 1), [], 'Diagram labels must fit their allocated height');
   checks.push('rendered-architecture-diagram');
 
   await navigate('technical/agent-runtime.html');

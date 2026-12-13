@@ -8,7 +8,7 @@ import { LocalRuntimeProcess } from './api-process.ts';
 
 vi.mock('node:child_process', () => ({ fork: vi.fn() }));
 
-type Message = { kind: string; id: number };
+type Message = { kind: string; id: number; headers?: Record<string,string>; stream?: boolean; sequence?: number };
 class Worker extends EventEmitter {
   pid = process.pid;
   connected = true;
@@ -329,5 +329,69 @@ describe('local runtime process admission and cancellation', () => {
     expect((await result).error?.message).toContain('配置');
     const retry = observe(runtime.configure(null)); worker.respond(204);
     expect((await retry).error).toBeUndefined();
+  });
+
+  const replayPath='/api/conversations/11111111-2222-4333-8444-555555555555/requests/aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee/stream?after=0';
+  const metadata=(id:number,ownsExecution=false,executionDone=true)=>({kind:'stream-start',id,status:200,headers:{'content-type':'text/event-stream'},ownsExecution,executionDone});
+  it.each([['POST','/api/conversations'],['GET',replayPath]])('negotiates SSE only on eligible %s conversation routes',async(method,path)=>{
+    const opening=observe(runtime.request(new Request(`app://notes${path}`,{method,headers:{Accept:'text/event-stream','Content-Type':'application/json',Authorization:'synthetic-must-not-forward'},...(method==='POST'?{body:'{}'}:{})})));
+    await tick();const message=worker.sent.at(-1)!;
+    expect(message.stream).toBe(true);expect(message.headers).toMatchObject({origin:'app://notes',accept:'text/event-stream'});expect(message.headers).not.toHaveProperty('authorization');
+    worker.respond(200,message);expect((await opening).value?.status).toBe(200);
+  });
+  it('returns streaming headers and the first chunk before end, with JSON compatibility unchanged',async()=>{
+    const opening=observe(runtime.request(new Request(`app://notes${replayPath}`,{headers:{Accept:'text/event-stream'}})));
+    await tick();const request=worker.sent.at(-1)!;worker.emit('message',metadata(request.id));await tick();
+    const response=(await opening).value!;expect(response.headers.get('content-type')).toBe('text/event-stream');
+    const reader=response.body!.getReader();const first=observe(reader.read());await tick();
+    expect(worker.sent).toContainEqual({kind:'stream-pull',id:request.id,sequence:1});
+    worker.emit('message',{kind:'stream-chunk',id:request.id,sequence:1,body:new TextEncoder().encode('first')});
+    expect((await first).value).toEqual({done:false,value:new TextEncoder().encode('first')});
+    worker.emit('message',{kind:'stream-end',id:request.id});expect((await reader.read()).done).toBe(true);reader.releaseLock();
+    const json=observe(runtime.request(new Request('app://notes/api/notes')));worker.respond();expect((await json).value?.status).toBe(200);
+  });
+  it('does not request another chunk until the byte-bounded queue drains',async()=>{
+    const opening=observe(runtime.request(new Request(`app://notes${replayPath}`,{headers:{Accept:'text/event-stream'}})));await tick();const request=worker.sent.at(-1)!;
+    worker.emit('message',metadata(request.id));const response=(await opening).value!;await tick();
+    expect(worker.sent.filter(message=>message.kind==='stream-pull')).toHaveLength(1);
+    worker.emit('message',{kind:'stream-chunk',id:request.id,sequence:1,body:new Uint8Array(65536)});await tick();
+    expect(worker.sent.filter(message=>message.kind==='stream-pull')).toHaveLength(1);
+    const reader=response.body!.getReader();expect((await reader.read()).value).toHaveLength(65536);await tick();
+    expect(worker.sent).toContainEqual({kind:'stream-pull',id:request.id,sequence:2});
+    worker.emit('message',{kind:'stream-end',id:request.id});expect((await reader.read()).done).toBe(true);reader.releaseLock();
+  });
+  it.each([{sequence:2,size:1},{sequence:1,size:65537}])('fails closed on an invalid streamed chunk %j',async({sequence,size})=>{
+    const opening=observe(runtime.request(new Request(`app://notes${replayPath}`,{headers:{Accept:'text/event-stream'}})));await tick();const request=worker.sent.at(-1)!;
+    worker.emit('message',metadata(request.id));const response=(await opening).value!;const reader=response.body!.getReader();const next=observe(reader.read());await tick();
+    worker.emit('message',{kind:'stream-chunk',id:request.id,sequence,body:new Uint8Array(size)});
+    expect((await next).error?.message).toContain('流式');expect(worker.sent).toContainEqual({kind:'stream-cancel',id:request.id});reader.releaseLock();
+  });
+  it('detaches a persistent stream reader but holds admission until actual execution ends',async()=>{
+    const opening=observe(runtime.request(new Request('app://notes/api/conversations',{method:'POST',body:'{}',headers:{Accept:'text/event-stream'}})));await tick();const request=worker.sent.at(-1)!;
+    worker.emit('message',metadata(request.id,true,false));const response=(await opening).value!;await response.body!.cancel();
+    expect(worker.sent).toContainEqual({kind:'stream-cancel',id:request.id});expect(worker.sent.filter(message=>message.kind==='cancel')).toHaveLength(0);
+    const waiting=Array.from({length:7},()=>observe(runtime.request(new Request('app://notes/api/notes'))));
+    const rejected=observe(runtime.request(new Request('app://notes/api/notes')));await tick();expect(worker.sent.filter(message=>message.kind==='request')).toHaveLength(8);
+    expect((await rejected).error?.message).toContain('过多');
+    worker.emit('message',{kind:'stream-operation-end',id:request.id});
+    const next=observe(runtime.request(new Request('app://notes/api/notes')));worker.respond();expect((await next).value?.status).toBe(200);
+    for(const message of worker.sent.filter(message=>message.kind==='request'&&message.id!==request.id))worker.respond(200,message);await Promise.all(waiting);
+  });
+  it('retains owned-stream admission after its deadline until execution actually settles',async()=>{
+    const opening=observe(runtime.request(new Request('app://notes/api/conversations',{method:'POST',body:'{}',headers:{Accept:'text/event-stream'}})));await tick();const request=worker.sent.at(-1)!;
+    worker.emit('message',metadata(request.id,true,false));const response=(await opening).value!;const reader=response.body!.getReader();const pending=observe(reader.read());
+    await vi.advanceTimersByTimeAsync(120000);expect((await pending).error?.name).toBe('TimeoutError');expect(worker.sent).toContainEqual({kind:'cancel',id:request.id});
+    const waiting=Array.from({length:7},()=>observe(runtime.request(new Request('app://notes/api/notes'))));
+    const rejected=observe(runtime.request(new Request('app://notes/api/notes')));await tick();expect(worker.sent.filter(message=>message.kind==='request')).toHaveLength(8);
+    expect((await rejected).error?.message).toContain('过多');worker.emit('message',{kind:'stream-operation-end',id:request.id});
+    const next=observe(runtime.request(new Request('app://notes/api/notes')));worker.respond();expect((await next).value?.status).toBe(200);
+    for(const message of worker.sent.filter(message=>message.kind==='request'&&message.id!==request.id))worker.respond(200,message);await Promise.all(waiting);reader.releaseLock();
+  });
+  it('detaches a cancelled POST before stream headers without pulling or aborting execution',async()=>{
+    const caller=new AbortController();const opening=observe(runtime.request(new Request('app://notes/api/conversations',{method:'POST',body:'{}',headers:{Accept:'text/event-stream'},signal:caller.signal})));
+    await tick();const request=worker.sent.at(-1)!;caller.abort();expect((await opening).error?.name).toBe('AbortError');
+    worker.emit('message',metadata(request.id,true,false));await tick();
+    expect(worker.sent).toContainEqual({kind:'stream-cancel',id:request.id});expect(worker.sent.filter(message=>message.kind==='stream-pull'||message.kind==='cancel')).toHaveLength(0);
+    await vi.advanceTimersByTimeAsync(120000);expect(worker.sent).toContainEqual({kind:'cancel',id:request.id});
   });
 });

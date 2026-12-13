@@ -4,6 +4,11 @@ import { describe, expect, it } from 'vitest';
 import { acquireVerificationSlot, manualChecks, runVerification, verificationEnvironment, verificationSteps } from '../scripts/verify.ts';
 
 describe('project verification contract', () => {
+  it('maps desktop streaming IPC to behavior tests and explicit native acceptance',()=>{
+    expect(verificationSteps.find(step=>step.id==='unit')?.flows).toContain('desktop-streaming');
+    expect(manualChecks.find(check=>check.id==='desktop')?.requirements.join(' ')).toContain('tests/desktop-stream.smoke.ts');
+    expect(existsSync(resolve('tests/desktop-stream-ipc.test.ts'))).toBe(true);
+  });
   it('maps grounded complete schedule checks to behavioral and browser gates',()=>{
     for(const id of ['unit','web-browser'])expect(verificationSteps.find(step=>step.id===id)?.flows).toContain('schedule-verification');
     expect(existsSync(resolve('tests/e2e/schedule-verification.spec.ts'))).toBe(true);

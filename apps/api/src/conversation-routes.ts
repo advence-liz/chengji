@@ -163,7 +163,11 @@ export function registerConversationRoutes(app: FastifyInstance, services: ApiSe
     const claim = await measureConversationStage('claim', () => store.claim(userId, input.id, input, { noteId: input.noteId }));
     if(request.headers.accept?.split(',').some(value=>value.trim().split(';')[0]==='text/event-stream')) {
       if(claim) await streams.accept(userId,input.id,claim).catch(()=>undefined);
-      return stream(reply,userId,input.id,input.requestId,0,()=>execute(userId,input.id,claim,undefined,recent));
+      return stream(reply,userId,input.id,input.requestId,0,()=>{
+        const execution = execute(userId,input.id,claim,services.requestSignal(request),recent);
+        if (claim) services.observeExecution?.(request, execution);
+        return execution;
+      });
     }
     return reply.code(claim?.created ? 201 : 200).send(await execute(userId, input.id, claim, services.requestSignal?.(request), recent));
   });
@@ -193,7 +197,11 @@ export function registerConversationRoutes(app: FastifyInstance, services: ApiSe
     if (claim && input.retry && (await runs.list(userId, input.requestId)).length) await runs.queueRetry(userId,id,input.requestId);
     if(request.headers.accept?.split(',').some(value=>value.trim().split(';')[0]==='text/event-stream')) {
       if(claim) await streams.accept(userId,id,claim).catch(()=>undefined);
-      return stream(reply,userId,id,input.requestId,0,()=>execute(userId,id,claim,undefined,recent));
+      return stream(reply,userId,id,input.requestId,0,()=>{
+        const execution = execute(userId,id,claim,services.requestSignal(request),recent);
+        if (claim) services.observeExecution?.(request, execution);
+        return execution;
+      });
     }
     return reply.code(claim?.created ? 201 : 200).send(await execute(userId, id, claim, services.requestSignal?.(request), recent));
   });

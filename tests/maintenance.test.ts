@@ -34,7 +34,7 @@ describe('module maintenance contract', () => {
   });
 
   it('includes local runtime business contracts in desktop checks and distinguishes independent and remote entrypoints', () => {
-    expect(maintenance.checksForModule('desktop')[0].args).toEqual(expect.arrayContaining(['tests/api/desktop-local.test.ts', 'tests/api/runtime-parity.test.ts', 'tests/api/conversation-cancel.test.ts']));
+    expect(maintenance.checksForModule('desktop')[0].args).toEqual(expect.arrayContaining(['tests/api/desktop-local.test.ts', 'tests/api/runtime-parity.test.ts', 'tests/api/conversation-cancel.test.ts', 'tests/desktop-stream-ipc.test.ts']));
     const desktop = maintenance.moduleCatalog.find(module => module.id === 'desktop')!;
     expect(desktop.requirements.join(' ')).toContain('apps/desktop/src/standalone.smoke.ts');
     expect(desktop.requirements.join(' ')).toContain('without remote API, Docker or login');
