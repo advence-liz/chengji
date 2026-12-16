@@ -26,7 +26,7 @@ let calls = 0;
 test.beforeAll(async () => {
   await admin.query(`CREATE DATABASE ${database}`);
   directory = await mkdtemp(join(tmpdir(), 'ai-notes-conversations-'));
-  app = await createApp({ pool, dataDir: directory, baseURL, authSecret: randomUUID() + randomUUID(), allowSignUp: true, registerRoutes: async (instance, services) => {
+  app = await createApp({ pool, dataDir: directory, baseURL, authSecret: randomUUID() + randomUUID(), allowSignUp: true, transcribeAudio: async () => '自动转写结果', registerRoutes: async (instance, services) => {
     await registerAgentRoutes(instance, services, async () => {
       calls++;
       if (mode === 'disabled') throw new DomainError('MODEL_DISABLED', '模型未启用，对话已保存。', 503);
@@ -66,6 +66,25 @@ async function send(page: Page, text: string) {
   await page.getByRole('button', { name: '发送消息', exact: true }).click();
 }
 const messages = (page: Page) => page.getByRole('log', { name: '对话消息' });
+const syntheticMicrophone = () => {
+  const original = MediaDevices.prototype.getUserMedia;
+  MediaDevices.prototype.getUserMedia = async function (constraints) {
+    const audio = constraints?.audio;
+    const video = constraints?.video;
+    if (audio === undefined || audio === false || (video !== undefined && video !== false)) return original.call(this, constraints);
+    const context = new AudioContext();
+    void context.resume().catch(() => undefined);
+    const oscillator = context.createOscillator();
+    const destination = context.createMediaStreamDestination();
+    oscillator.connect(destination);
+    oscillator.start();
+    const track = destination.stream.getAudioTracks()[0];
+    const stop = track.stop.bind(track);
+    track.stop = () => { stop(); oscillator.stop(); void context.close(); };
+    return destination.stream;
+  };
+};
+
 
 test('conversations are automatic, durable, independent of notes and continue after reload and login', async ({ page }) => {
   const errors: string[] = []; page.on('pageerror', (error) => errors.push(error.message));
@@ -128,6 +147,7 @@ test('note-side replies append automatically and can be undone without replacing
   await expect(page.getByRole('textbox', { name: '笔记标题' })).toHaveValue('新的会议记录');
   await expect(messages(page).getByText('已追加到笔记', { exact: true })).toBeVisible();
   await expect(page.getByRole('button', { name: '确认应用', exact: true })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: '保存为新笔记', exact: true })).toHaveCount(0);
   const saved = await page.request.get(`${baseURL}/api/notes`).then(response => response.json()) as Note[];
   expect(saved).toHaveLength(1);
   const revision = saved[0].revision;
@@ -298,6 +318,7 @@ test('proposal history survives switching notes, rejection, application, reload 
   mode = 'proposal';
   await send(page, '整理会议结论');
   await expect(page.getByText('待你确认', { exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: '保存为新笔记', exact: true })).toHaveCount(0);
   await page.getByRole('button', { name: '新建笔记', exact: true }).click();
   await expect(page.getByText('参考笔记：新的会议记录', { exact: true })).toBeVisible();
   await expect(messages(page)).toContainText('整理会议结论');
@@ -379,12 +400,15 @@ test('switching away from a running turn does not leave another conversation una
   await expect(messages(page)).toContainText('京都旅行建议先确定日期');
   await page.getByRole('button', { name: '新对话', exact: true }).click();
   mode = 'delayed';
+  const secondTurn = page.waitForResponse(response => response.request().method() === 'POST' && new URL(response.url()).pathname === '/api/conversations' && (response.request().postData() ?? '').includes('仍在生成的第二段对话'));
   await send(page, '仍在生成的第二段对话');
+  const secondResponse = await secondTurn;
   await expect.poll(() => Boolean(release)).toBe(true);
   await page.getByRole('button', { name: '历史对话', exact: true }).click();
   await page.getByRole('button', { name: /已经完成的第一段对话/ }).and(page.locator('.conversation-item')).click();
   await expect(messages(page)).toContainText('已经完成的第一段对话');
   release?.();
+  await secondResponse.finished();
   mode = 'chat';
   await page.getByRole('textbox', { name: '发送给 AI 助手' }).fill('回来继续第一段对话');
   await expect(page.getByRole('button', { name: '发送消息', exact: true })).toBeEnabled();
@@ -486,6 +510,93 @@ test('a history list failure does not prevent restoring the selected conversatio
   expect(new URL(page.url()).hash).toBe(hash);
 });
 
+test('keeps the chat composer visible while reviewing a long note proposal on a laptop viewport', async ({ page }) => {
+  await page.setViewportSize({ width: 1353, height: 854 });
+  await register(page);
+  await page.getByRole('button', { name: '会议记录 讨论、结论与下一步行动' }).click();
+  await page.getByRole('textbox', { name: '笔记正文' }).fill('原始会议记录。');
+  await expect(page.getByText('已保存', { exact: true })).toBeVisible();
+  const [source] = await page.request.get(`${baseURL}/api/notes`).then(response => response.json()) as Note[];
+  const longDocument = { type: 'doc', content: Array.from({ length: 40 }, (_, index) => ({ type: 'paragraph', content: [{ type: 'text', text: `第 ${index + 1} 段较长的会议记录，用于让正文超过一屏并验证对话区不会把输入框挤出视口。` }] })) };
+  const updated = await page.request.patch(`${baseURL}/api/notes/${source.id}`, { data: { baseRevision: source.revision, title: source.title, document: longDocument } });
+  expect(updated.ok()).toBe(true);
+  await page.reload();
+  await page.getByRole('button', { name: /^新的会议记录/ }).click();
+  await expect(page.getByRole('textbox', { name: '笔记正文' })).toContainText('第 40 段较长的会议记录');
+  mode = 'proposal';
+  await send(page, '整理会议结论');
+  await expect(page.getByText('待你确认', { exact: true })).toBeVisible();
+  const composer = page.getByRole('textbox', { name: '发送给 AI 助手' });
+  await expect(composer).toBeVisible();
+  const box = await composer.boundingBox();
+  expect(box).not.toBeNull();
+  expect(box!.y).toBeGreaterThanOrEqual(0);
+  expect(box!.y + box!.height).toBeLessThanOrEqual(854);
+  const panel = await page.locator('.assistant-panel').boundingBox();
+  expect(panel).not.toBeNull();
+  expect(panel!.y + panel!.height).toBeLessThanOrEqual(854);
+  await page.screenshot({ path: test.info().outputPath('conversation-composer-visible.png') });
+});
+
+
+test.describe('assistant chat voice input', () => {
+  test.use({ permissions: ['microphone'] });
+  test('dictates into the chat compose box for review without sending, then sends normally', async ({ page }) => {
+    await page.addInitScript(syntheticMicrophone);
+    await register(page);
+    await page.getByRole('button', { name: '新对话', exact: true }).click();
+    const compose = page.getByRole('textbox', { name: '发送给 AI 助手' });
+    await compose.fill('已有草稿');
+    const assistantPanel = page.getByRole('complementary', { name: 'AI 助手' });
+    const voiceInput = assistantPanel.getByRole('button', { name: '语音输入', exact: true });
+    await expect(voiceInput).toBeVisible();
+    await voiceInput.click();
+    await expect(assistantPanel.getByRole('button', { name: /^结束语音输入 0:0[1-9]/ })).toBeVisible();
+    await assistantPanel.getByRole('button', { name: /^结束语音输入/ }).click();
+    await expect(compose).toHaveValue('已有草稿自动转写结果');
+    await expect(messages(page)).not.toContainText('自动转写结果');
+    await page.screenshot({ path: test.info().outputPath('chat-voice-input-draft.png') });
+    await page.getByRole('button', { name: '发送消息', exact: true }).click();
+    await expect(messages(page)).toContainText('已有草稿自动转写结果');
+    await expect.poll(() => calls).toBe(1);
+  });
+});
+
+test('composer uses a unified card with voice and send controls in one toolbar', async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 720 });
+  await register(page);
+  await page.getByRole('button', { name: '会议记录 讨论、结论与下一步行动' }).click();
+  await expect(page.getByRole('textbox', { name: '笔记正文' })).toBeVisible();
+  await send(page, '检查聊天输入框布局');
+  await expect(messages(page)).toContainText('京都旅行建议先确定日期');
+  const rects = await page.evaluate(() => {
+    const panel = document.querySelector('.assistant-panel')!;
+    const box = document.querySelector('.assistant-compose')!;
+    const card = box.querySelector('.composer-card')!;
+    const toolbar = card.querySelector('.composer-toolbar')!;
+    const voice = toolbar.querySelector('.chat-voice-button')!;
+    const sendButton = toolbar.querySelector('.send-button')!;
+    const textarea = card.querySelector('textarea')!;
+    const options = box.querySelector('.composer-options')!;
+    const r = (el: Element) => { const b = el.getBoundingClientRect(); return { left: b.left, right: b.right, top: b.top, bottom: b.bottom, width: b.width, height: b.height }; };
+    return { panel: r(panel), box: r(box), card: r(card), toolbar: r(toolbar), voice: r(voice), send: r(sendButton), textarea: r(textarea), options: r(options), toolbarScroll: toolbar.scrollWidth, toolbarClient: toolbar.clientWidth };
+  });
+  console.log('COMPOSER_RECTS', JSON.stringify(rects));
+  expect(rects.panel.width).toBeGreaterThanOrEqual(410);
+  expect(rects.card.left).toBeGreaterThanOrEqual(rects.box.left);
+  expect(rects.card.right).toBeLessThanOrEqual(rects.box.right);
+  expect(rects.textarea.top).toBeGreaterThanOrEqual(rects.card.top);
+  expect(rects.textarea.right).toBeLessThanOrEqual(rects.card.right);
+  expect(rects.toolbar.top).toBeGreaterThanOrEqual(rects.textarea.bottom - 1);
+  expect(rects.toolbar.bottom).toBeLessThanOrEqual(rects.card.bottom + 1);
+  expect(rects.voice.left).toBeGreaterThanOrEqual(rects.toolbar.left);
+  expect(rects.voice.right).toBeLessThan(rects.send.left);
+  expect(rects.send.right).toBeLessThanOrEqual(rects.toolbar.right);
+  expect(rects.toolbarScroll).toBeLessThanOrEqual(rects.toolbarClient + 1);
+  expect(rects.options.bottom).toBeLessThanOrEqual(rects.card.top + 1);
+  await page.screenshot({ path: test.info().outputPath('composer-redesign.png') });
+});
+
 test('phone width keeps conversation, history and composer within the viewport', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await register(page);
@@ -496,4 +607,54 @@ test('phone width keeps conversation, history and composer within the viewport',
   await expect(page.getByRole('button', { name: /在手机上查看会话/ }).and(page.locator('.conversation-item'))).toBeVisible();
   await page.screenshot({ path: test.info().outputPath('conversation-phone-history.png'), fullPage: true });
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+});
+
+test('agent floats above the note workspace and conversations live in the sidebar alongside notes', async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 720 });
+  await register(page);
+  await page.getByRole('button', { name: '会议记录 讨论、结论与下一步行动' }).click();
+  await expect(page.getByRole('textbox', { name: '笔记正文' })).toBeVisible();
+  await send(page, '把会话放进侧栏管理');
+  await expect(messages(page)).toContainText('京都旅行建议先确定日期');
+  const geometry = await page.evaluate(() => {
+    const panel = document.querySelector('.assistant-panel')!;
+    const style = getComputedStyle(panel);
+    const panelRect = panel.getBoundingClientRect();
+    const meta = document.querySelector('.document-meta-actions')!.getBoundingClientRect();
+    const workspace = document.querySelector('.workspace')!;
+    return {
+      position: style.position,
+      borderRadius: style.borderRadius,
+      boxShadow: style.boxShadow,
+      panelLeft: panelRect.left,
+      metaRight: meta.right,
+      gridColumns: getComputedStyle(workspace).gridTemplateColumns.split(' ').filter(Boolean),
+    };
+  });
+  expect(geometry.position).toBe('fixed');
+  expect(geometry.borderRadius).not.toBe('0px');
+  expect(geometry.boxShadow).not.toBe('none');
+  expect(geometry.gridColumns).toHaveLength(2);
+  expect(geometry.metaRight).toBeLessThanOrEqual(geometry.panelLeft - 4);
+
+  const sidebar = page.getByRole('complementary', { name: '笔记导航' });
+  await expect(sidebar.getByRole('tab', { name: 'AI 对话' })).toBeVisible();
+  await page.getByRole('tab', { name: 'AI 对话' }).click();
+  await expect(page.getByRole('tab', { name: 'AI 对话' })).toHaveAttribute('aria-selected', 'true');
+  const history = sidebar.getByRole('region', { name: '历史会话列表' });
+  await expect(history).toBeVisible();
+  const item = history.locator('.conversation-item').filter({ hasText: '把会话放进侧栏管理' });
+  await expect(item).toBeVisible();
+  await expect(page.locator('.note-list')).toHaveCount(0);
+
+  await page.getByRole('tab', { name: '笔记' }).click();
+  await expect(page.locator('.note-list')).toBeVisible();
+  await page.getByRole('button', { name: '历史对话', exact: true }).click();
+  await expect(history).toBeVisible();
+  await sidebar.getByRole('button', { name: '新建对话', exact: true }).click();
+  await expect(messages(page)).not.toContainText('把会话放进侧栏管理');
+  await item.click();
+  await expect(messages(page)).toContainText('把会话放进侧栏管理');
+  await expect(page.locator('.assistant-panel')).toBeVisible();
+  await page.screenshot({ path: test.info().outputPath('floating-agent-sidebar.png') });
 });

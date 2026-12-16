@@ -97,6 +97,10 @@ flowchart TB
 
 缺少材料时的 skip 必须报告，不以关键词结果或桩替代真实模型。离线 ONNX 推理不调用付费 API；Node、Electron 和各平台 native runtime 的打包与生命周期仍需分别验证。
 
+## 本地自动转写需要离线模型和 ffmpeg
+
+`pnpm exec tsx scripts/prepare-transcription-model.ts` 把固定修订、MIT 许可证与 SHA-256 校验的公开 Whisper small 量化模型准备到 `.data/whisper-model`（约 242 MB，较 base 模型在中文短语音上识别更完整，但 CPU 推理更慢；旧目录需显式 `--replace` 才会在校验新模型后替换）；`pnpm dev` 默认读取该目录，其他运行方式可设 `AI_NOTES_WHISPER_MODEL_DIR`。API 使用主机 `ffmpeg` 把附件解码为 16 kHz 单声道 PCM（可用 `AI_NOTES_FFMPEG_PATH` 覆盖），再在独立子进程中进行 CPU 推理并把繁体结果转为简体；缺失或损坏模型会返回明确的 503，录音保留且不生成文字。模型与音频均不出本机，不调用付费 API。`POST /api/assets/:id/transcription` 转写已保存的笔记录音附件，编辑器在每段录音节点旁提供可重复触发的转写按钮并原位替换紧邻的转写段落；`POST /api/transcription` 供编辑器 **语音输入** 和 AI 助手聊天输入框直接上传临时音频并返回文字，临时文件在请求结束后删除且不写入附件表。此环节暂未打包进 Desktop 安装包和 Mobile 应用；Docker 镜像已安装 ffmpeg，需自行把已校验模型放入数据卷的 `whisper-model` 目录或挂载后设置目录。
+
 ## 分发包包含业务运行时，不包含用户资源
 
 | 目标 | 构建/CI | 内容与限制 |
@@ -119,7 +123,7 @@ python3 -I scripts/artifact-acceptance/pipeline.py \
   --run-id <成功打包运行ID>
 ```
 
-入口必须显式选择仓库和个人账号，不回退到环境中的其他身份；核对工作流、完整 SHA、job、artifact 身份与 digest，再安全解压到新目录，实际运行 Web 镜像和两个 Mac 包。脚本与下载材料隔离，不读取下载目录里的解释器模块，不自动重试、不调用模型。
+入口必须显式选择仓库和调用方指定的 GitHub 账号，不回退到环境中的其他身份；核对工作流、完整 SHA、job、artifact 身份与 digest，再安全解压到新目录，实际运行 Web 镜像和两个 Mac 包。脚本与下载材料隔离，不读取下载目录里的解释器模块，不自动重试、不调用模型。
 
 Apple 芯片主机上的 x64 包经 Rosetta 运行，Linux amd64 镜像可能经过 Docker 模拟；不能称为对应物理真机。Windows 的实际窗口验收由 Windows runner 单独提供，当前下载验包脚本不覆盖 Windows。
 
@@ -138,7 +142,7 @@ Apple 芯片主机上的 x64 包经 Rosetta 运行，Linux amd64 镜像可能经
 
 ## 生产、设备和模型是独立验收维度
 
-`render.yaml` 是可选部署描述，不是线上服务已运行的证明。非本机数据库使用 direct connection 与验证证书的 TLS；不要用 pooler、共享其他项目资源或自动覆盖已有数据。
+文档站通过 `.github/workflows/pages.yml` 发布到 GitHub Pages，只上传 `dist/docs` 静态页面，不包含业务数据库或用户数据。`render.yaml` 是可选部署描述，不是线上服务已运行的证明。非本机数据库使用 direct connection 与验证证书的 TLS；不要用 pooler、共享其他项目资源或自动覆盖已有数据。
 
 真实模型只按明确授权使用专属凭据与合成资料，tracing 关闭，不重复成功的付费用例。Android/iOS 必须显式设备与对应原生驱动，签名、公证、正式发布、付费基础设施和数据覆盖均另需授权。
 

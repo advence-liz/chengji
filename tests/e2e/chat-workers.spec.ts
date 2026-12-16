@@ -16,7 +16,7 @@ const database=`worker_chat_${randomUUID().replaceAll('-','')}`;
 const databaseUrl=new URL(process.env.AI_NOTES_TEST_DATABASE_URL??'postgres://postgres@127.0.0.1:55439/ainotes');
 const admin=new Pool({connectionString:databaseUrl.toString()});databaseUrl.pathname=`/${database}`;
 const pool=new Pool({connectionString:databaseUrl.toString()});
-const baseURL='http://127.0.0.1:4363';
+const baseURL='http://127.0.0.1:4367';
 let app:Awaited<ReturnType<typeof createApp>>,directory:string;
 let mode:'held'|'failed'='held';let release:(()=>void)|undefined;
 class ChatWorkerModel extends BaseChatModel {
@@ -45,7 +45,7 @@ test.beforeAll(async()=>{
   app=await createApp({pool,dataDir:directory,baseURL,authSecret:randomUUID()+randomUUID(),allowSignUp:true,registerRoutes:async(instance,services)=>{
     await registerAgentRoutes(instance,services,async()=>new ChatWorkerModel({}));
     await registerStaticWeb(instance,resolve('apps/web/dist'));
-  }});await app.listen({port:4363,host:'127.0.0.1'});
+  }});await app.listen({port:4367,host:'127.0.0.1'});
 });
 test.beforeEach(()=>{mode='held';release=undefined;});
 test.afterEach(()=>{release?.();release=undefined;});

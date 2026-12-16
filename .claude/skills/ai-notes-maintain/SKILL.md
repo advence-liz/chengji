@@ -1,9 +1,9 @@
 ---
 name: ai-notes-maintain
-description: 维护各模块、启动本地调试、验证和打包发布 AI Notes 时使用。
+description: 维护各模块、启动本地调试、验证和打包发布澄记 Chengji 时使用。
 ---
 
-# AI Notes 维护
+# 澄记 Chengji 维护
 
 先运行 `pnpm maintain --list`，从实际模块目录选择源码、检查和运维入口；用 `pnpm verify --list` 查询自动与显式验收边界，不从历史报告猜当前状态。
 
@@ -23,7 +23,7 @@ description: 维护各模块、启动本地调试、验证和打包发布 AI Not
 ## 修改与验收
 
 1. 阅读目标源码，定位根因；先运行能证明目标行为错误的失败测试，再最小修复。
-2. 执行 `pnpm maintain check <module>`，保留报告路径；交付前串行执行 `pnpm verify`，失败时停止并调查，不绕过断言。
+2. 迭代时用 `pnpm test:affected`（可加 `--dry-run` 先看映射）或 `pnpm maintain check <module>` 只跑受影响检查，保留报告；交付前串行执行 `pnpm verify`，失败时停止并调查，不绕过断言。
 3. GUI 变更实际操作对应 Web、打包 Desktop 或指定移动设备；从目录列出的 acceptance 脚本选择，不把单测通过称为设备验收。
 4. 默认关闭付费模型和 tracing；真实模型仅按用户明确授权使用官方 DeepSeek，密钥只留进程环境，不重复成功的付费回合。
 
@@ -43,10 +43,10 @@ description: 维护各模块、启动本地调试、验证和打包发布 AI Not
 - 本地 x64 验收先用 `file` 确认 `.app` 主进程为 `x86_64`，并用 `arch -x86_64 /usr/sbin/sysctl -n sysctl.proc_translated` 确认 Rosetta 返回 `1`。用宿主 arm64 Node 运行验收脚本，设 `AI_NOTES_DESKTOP_TEST_ARCH=x64`（启用 Rosetta 超时档）、`AI_NOTES_DESKTOP_PACKAGE=<absolute .app>`，串行运行 `standalone.smoke.ts --credentials`、`migration.smoke.ts`、`native.smoke.ts`，禁用付费模型与 tracing。保留源提交 SHA、架构检查和实际报告，标注「本地构建」，不能替代 CI 上传产物的来源、下载校验或实跑。
 - 模型设置完整用户旅程用同一脚本 `--credentials`：合成值实写本轮独立 profile 的系统钥匙串，验保存、重启读取、输入不回显和持久移除，零模型调用；CI 两架构打包均执行。明确授权官方 DeepSeek 后用 `--keychain-model`：真实 Key 经密码框保存，应用启动环境不注入 Key，重启后完成一次模型回合，再通过 UI 移除并重启验证停用；finally 核实本轮钥匙串条目清理成功，真实 Key 不进报告或文件。
 - 显式云端模式另验：`AI_NOTES_DESKTOP_PACKAGE=<absolute .app> AI_NOTES_DESKTOP_SERVICE_URL=<service origin> pnpm exec tsx apps/desktop/src/native.smoke.ts --web --keep-profile`；这不能替代独立运行验收。原文件 Agent 使用 `apps/desktop/src/agent.smoke.ts --paid`，需单独的真实模型授权。
-- Web/macOS 的 GitHub Actions 入口是 `.github/workflows/package.yml`，推送 `main` 自动触发，也可手动或用 `v*` 标签触发；复用同一全量验证后，再上传 Web 静态包、Linux Docker 镜像和 macOS arm64/x64 ZIP。PR 单独运行验证，普通推送不重复启动验证工作流；打包不部署网页或创建正式 Release。macOS 包未签名、未公证；移动签名分发尚未配置。
-- Windows x64 默认走 `.github/workflows/windows-desktop.yml` 的 `windows-2025` runner（PR、推送 `main` 或手动触发），不必搭本地虚拟机或先下载 ZIP。用 x64 Node 24 执行 `pnpm install --frozen-lockfile`、`pnpm desktop:package`，确认唯一的 `dist/desktop-*/AI Notes-win32-x64/AI Notes.exe`。本地复跑也须在有交互桌面的 Windows x64 上；PowerShell 用 `$env:AI_NOTES_DESKTOP_PACKAGE = '<AI Notes.exe 的绝对路径>'` 指向实际包，不用 Mac 上的 Docker 或单测替代。
+- Web/macOS 的 GitHub Actions 入口是 `.github/workflows/package.yml`；公开文档页由 `.github/workflows/pages.yml` 发布到 GitHub Pages，只上传 `dist/docs`，推送 `main` 自动触发，也可手动或用 `v*` 标签触发；复用同一全量验证后，再上传 Web 静态包、Linux Docker 镜像和 macOS arm64/x64 ZIP。PR 单独运行验证，普通推送不重复启动验证工作流；打包不部署网页或创建正式 Release。macOS 包未签名、未公证；移动签名分发尚未配置。
+- Windows x64 默认走 `.github/workflows/windows-desktop.yml` 的 `windows-2025` runner（PR、推送 `main` 或手动触发），不必搭本地虚拟机或先下载 ZIP。用 x64 Node 24 执行 `pnpm install --frozen-lockfile`、`pnpm desktop:package`，确认唯一的 `dist/desktop-*/Chengji-win32-x64/Chengji.exe`。本地复跑也须在有交互桌面的 Windows x64 上；PowerShell 用 `$env:AI_NOTES_DESKTOP_PACKAGE = '<Chengji.exe 的绝对路径>'` 指向实际包，不用 Mac 上的 Docker 或单测替代。
 - Windows 验收串行运行 `pnpm exec tsx apps/desktop/src/windows.smoke.ts` 和 `pnpm exec tsx apps/desktop/src/migration.smoke.ts`，使用同一个 `.exe`、各自独立的合成工作区，禁用付费模型和 tracing。第一步确认窗口可见、新建笔记后重启可读、PNG 能解码且 WAV 播放时间实际前进；第二步验关闭后备份、恢复至全新目录并核对数据，同时拒绝活动工作区、损坏备份和覆盖已有目标。
-- Windows 查收时按提交 SHA 核对 CI job、`ai-notes-windows-ui-<SHA>` 的 JSON 报告和截图，以及 `ai-notes-desktop-windows-x64-<SHA>` 中的 `AI-Notes-windows-x64.zip` 和 `SHA256SUMS`；仅验收通过后上传开发 ZIP。CI 实跑不等于下载包复验，也不覆盖正式安装器、签名、系统凭证写读或物理音频设备。
+- Windows 查收时按提交 SHA 核对 CI job、`chengji-windows-ui-<SHA>` 的 JSON 报告和截图，以及 `chengji-desktop-windows-x64-<SHA>` 中的 `Chengji-windows-x64.zip` 和 `SHA256SUMS`；仅验收通过后上传开发 ZIP。CI 实跑不等于下载包复验，也不覆盖正式安装器、签名、系统凭证写读或物理音频设备。
 - 用户授权上传或发布后才进行对应远端写操作；使用调用方明确选择且具仓库权限的 GitHub 账号，不自动切换身份。核对提交 SHA、每个 Actions job 和下载产物，源码/YAML 校验通过不等于远端运行通过。Web/macOS 下载验包入口（不含 Windows）：`python3 -I scripts/artifact-acceptance/pipeline.py --repo OWNER/REPOSITORY --github-user LOGIN --report-directory <new absolute directory> --expected-sha <full SHA> --run-id <successful package run>`；仅使用显式指定账号的已存凭据，脚本与下载数据分离，先验来源、校验和与安全解压，再真跑 Web 镜像及两个 Mac 包，无模型、无自动重试。
 - 云端部署读取 `render.yaml` 和 API 模块 requirements；使用独立 Neon direct connection，不共享其他项目资源。先备份数据库与引用附件；恢复只到新目标，不自动覆盖或回滚原库。新建付费资源、正式签名和生产发布另需授权。
 

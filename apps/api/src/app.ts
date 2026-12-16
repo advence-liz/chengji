@@ -13,6 +13,7 @@ import { migrateLibrary, registerLibraryRoutes } from './library.ts';
 import { migrateBackgroundTasks } from './background-tasks.ts';
 import { migrateGeneratedFiles } from './generated-files.ts';
 import { registerMaterialsRoutes } from './materials.ts';
+import { createLocalAudioTranscriber, registerAudioTranscriptionRoutes, type AudioTranscriber } from './transcription.ts';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { mkdir, rm, writeFile } from 'node:fs/promises';
 import { createReadStream } from 'node:fs';
@@ -58,6 +59,7 @@ export type AppOptions = {
   baseURL?: string;
   trustedOrigins?: string[];
   registerRoutes?(app: FastifyInstance, services: ApiServices): void | Promise<void>;
+  transcribeAudio?: AudioTranscriber;
 };
 const id = z.string().uuid();
 function headersFrom(request: FastifyRequest) {
@@ -259,6 +261,9 @@ export async function createApp(options: AppOptions = {}) {
     reply.type(String(asset.mime)).header('x-content-type-options', 'nosniff').header('cache-control', 'private, no-store').header('content-disposition', `inline; filename*=UTF-8''${encodeURIComponent(String(asset.name))}`);
     return reply.send(createReadStream(join(assetsDir, String(asset.object_key))));
   });
+  const localTranscriber = options.transcribeAudio ? undefined : createLocalAudioTranscriber({ modelDirectory: process.env.AI_NOTES_WHISPER_MODEL_DIR ?? join(dataDir, 'whisper-model') });
+  registerAudioTranscriptionRoutes(app, { pool, requireUser, assetsDir, transcribe: options.transcribeAudio ?? localTranscriber!.transcribe });
+  if (localTranscriber) app.addHook('onClose', async () => { await localTranscriber.close(); });
   if (options.registerRoutes) await options.registerRoutes(app, services);
   app.addHook('onClose', async () => { if (ownedPool) await pool.end(); });
   return app;

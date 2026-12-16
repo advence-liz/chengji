@@ -69,7 +69,7 @@ try:
     if workflow['workflowName'] != 'Downloadable Web and Desktop packages': raise ValueError('Unexpected workflow identity')
     metadata = command_json(['gh', 'api', f'repos/{repository}/actions/runs/{args.run_id}/artifacts?per_page=100'], environment)
     save('ci-artifacts.json', metadata)
-    expected_names = {f'ai-notes-web-linux-amd64-{sha}', f'ai-notes-desktop-macos-arm64-{sha}', f'ai-notes-desktop-macos-x64-{sha}'}
+    expected_names = {f'chengji-web-linux-amd64-{sha}', f'chengji-desktop-macos-arm64-{sha}', f'chengji-desktop-macos-x64-{sha}'}
     all_artifacts = metadata['artifacts']
     artifacts = [item for item in all_artifacts if item['name'] not in ('verification-evidence', 'clean-machine-evidence')]
     if metadata['total_count'] != len(all_artifacts) or len(all_artifacts) not in (3, 4, 5) or len(artifacts) != 3 or {item['name'] for item in artifacts} != expected_names: raise ValueError('Expected exactly the three complete distribution artifacts and optional verification evidence for the requested SHA')
@@ -117,7 +117,7 @@ try:
         return downloaded
     def runtime(item, downloaded):
         attempt = pathlib.Path(downloaded['root'])
-        web_artifact = item['name'].startswith('ai-notes-web-')
+        web_artifact = item['name'].startswith('chengji-web-')
         command = ['node', str(script_directory / ('web-runtime.mjs' if web_artifact else 'desktop-runtime.mjs')), str(attempt), sha]
         if not web_artifact: command.append('arm64' if '-macos-arm64-' in item['name'] else 'x64')
         result = subprocess.run(command, timeout=1200)

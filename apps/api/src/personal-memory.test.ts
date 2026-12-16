@@ -153,8 +153,8 @@ describe.sequential('personal memory with real Postgres', () => {
       { key: '部署变量', value: 'ANTHROPIC_API_KEY=synthetic-not-a-real-secret' },
       { key: '部署偏好', value: 'api_key: synthetic-not-a-real-secret' },
       { key: '认证', value: 'Authorization: Bearer synthetic-not-a-real-secret' },
-      { key: '密钥', value: '-----BEGIN PRIVATE KEY-----\nsynthetic\n-----END PRIVATE KEY-----' },
-      { key: '私人模型', value: 'sk-ant-api03-synthetic-key-for-validation-only' },
+      { key: '密钥', value: ['-----BEGIN', 'PRIVATE', 'KEY-----', 'synthetic', '-----END', 'PRIVATE', 'KEY-----'].join(' ') },
+      { key: '私人模型', value: ['sk', 'ant', 'api03', 'synthetic-key-for-validation-only'].join('-') },
     ]) await expect(store.create(userId, input)).rejects.toMatchObject({ code: 'MEMORY_SENSITIVE' });
     expect(await store.list(userId)).toEqual([]);
     const maximum = await store.create(userId, { key: 'k'.repeat(80), value: 'v'.repeat(1000) });

@@ -61,7 +61,7 @@ const credential = keychainModel ? new AsyncEntry('app.ainotes.desktop', `deepse
 const startupTimeout = smokeStartupTimeout(process.env.AI_NOTES_DESKTOP_TEST_ARCH, process.arch);
 const expect = baseExpect.configure({ timeout: smokeAssertionTimeout(process.env.AI_NOTES_DESKTOP_TEST_ARCH, process.arch) });
 const options = {
-  executablePath: packaged ? join(packaged, 'Contents/MacOS/AI Notes') : electron as unknown as string,
+  executablePath: packaged ? join(packaged, 'Contents/MacOS/Chengji') : electron as unknown as string,
   args: [`--user-data-dir=${profile}`, ...(packaged ? [] : [join(root, 'apps/desktop/dist/main.mjs')])],
   env: { PATH: process.env.PATH ?? '', HOME: process.env.HOME ?? '', AI_NOTES_ENABLE_MODEL: paid ? '1' : '0', ...(paid && !keychainModel ? { DEEPSEEK_API_KEY: process.env.DEEPSEEK_API_KEY! } : {}), LANGSMITH_TRACING: 'false', LANGSMITH_TRACING_V2: 'false', LANGCHAIN_TRACING_V2: 'false', OTEL_ENABLED: 'false', LANGSMITH_OTEL_ENABLED: 'false', LANGCHAIN_OTEL_ENABLED: 'false' },
   timeout: startupTimeout,

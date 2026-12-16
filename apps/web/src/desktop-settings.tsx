@@ -34,7 +34,7 @@ export function DesktopSettings({ onClose }: { onClose(): void }) {
   }
   return <div className="desktop-settings-backdrop"><section className="desktop-settings" role="dialog" aria-modal="true" aria-labelledby="desktop-settings-title" onKeyDown={event => { if (event.key === 'Escape' && !busy) onClose(); }}>
     <header className="memory-panel-header"><h2 id="desktop-settings-title">本地模型设置</h2><button className="icon-button" aria-label="关闭模型设置" disabled={busy} onClick={onClose}><X size={18} /></button></header>
-    <p>笔记、附件、会话和记忆保存在这台设备。Agent 循环在本机运行，不需要 AI Notes 服务端或 Docker。</p>
+    <p>笔记、附件、会话和记忆保存在这台设备。Agent 循环在本机运行，不需要 Chengji 服务端或 Docker。</p>
     <p>AI 使用 DeepSeek 官方服务；发送消息时，相关内容会发送给 DeepSeek，需联网并可能产生费用。不配置密钥仍可离线使用笔记。</p>
     <p role="status">{status ? status.configured ? 'DeepSeek 已配置' : '尚未配置 DeepSeek' : '正在读取配置…'}</p>
     {(error || status?.error) && <p className="inline-error" role="alert">{error || status?.error}</p>}

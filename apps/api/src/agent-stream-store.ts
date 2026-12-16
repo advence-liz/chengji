@@ -94,7 +94,11 @@ export class AgentStreamStore {
     const rows=await this.pool.query('SELECT seq,event FROM agent_stream_events WHERE user_id=$1 AND conversation_id=$2 AND request_id=$3 AND seq>$4 ORDER BY seq LIMIT 64',[userId,conversationId,requestId,after]);
     const events: AgentStreamEnvelope[]=rows.rows.map(row=>({id:Number(row.seq),requestId,event:row.event}));
     if((events[0] && events[0].id!==after+1) || (!events.length && after<Number(head.seq))) return {events:[] as AgentStreamEnvelope[],notice:'CURSOR_EXPIRED' as const,done:true};
-    return {events,done:owned.status!=='running' && (events.at(-1)?.id ?? after)>=head.seq};
+    let lastEvent=events.at(-1)?.event;
+    if(!lastEvent && after===Number(head.seq) && Number(head.seq)>0) {
+      lastEvent=(await this.pool.query('SELECT event FROM agent_stream_events WHERE user_id=$1 AND conversation_id=$2 AND request_id=$3 AND seq=$4',[userId,conversationId,requestId,head.seq])).rows[0]?.event;
+    }
+    return {events,done:owned.status!=='running' && lastEvent?.kind==='turn_end'};
   }
 }
 

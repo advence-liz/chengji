@@ -13,14 +13,14 @@ import { SyntheticStreamControl, SyntheticStreamingWorkerModel } from '../fixtur
 const database = `stream_chat_${randomUUID().replaceAll('-', '')}`;
 const databaseUrl = new URL(process.env.AI_NOTES_TEST_DATABASE_URL ?? 'postgres://postgres@127.0.0.1:55439/ainotes');
 const admin = new Pool({ connectionString: databaseUrl.toString() }); databaseUrl.pathname = `/${database}`;
-const pool = new Pool({ connectionString: databaseUrl.toString() }); const baseURL = 'http://127.0.0.1:4363';
+const pool = new Pool({ connectionString: databaseUrl.toString() }); const baseURL = 'http://127.0.0.1:4368';
 let app: Awaited<ReturnType<typeof createApp>>, directory: string, control: SyntheticStreamControl;
 test.beforeAll(async () => {
   await admin.query(`CREATE DATABASE ${database}`); directory = await mkdtemp(join(tmpdir(), 'notes-streaming-chat-'));
   app = await createApp({ pool, dataDir: directory, baseURL, authSecret: randomUUID() + randomUUID(), allowSignUp: true, registerRoutes: async (instance, services) => {
     await registerAgentRoutes(instance, services, async () => new SyntheticStreamingWorkerModel(control));
     await registerStaticWeb(instance, resolve('apps/web/dist'));
-  } }); await app.listen({ port: 4363, host: '127.0.0.1' });
+  } }); await app.listen({ port: 4368, host: '127.0.0.1' });
 });
 test.beforeEach(() => { control = new SyntheticStreamControl(); });
 test.afterEach(async () => { control.releaseAll(); await expect.poll(() => control.active).toBe(0); });

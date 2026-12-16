@@ -35,7 +35,7 @@ export default function App() {
   }
   return <SafeAreaProvider><SafeAreaView style={styles.screen}><StatusBar style="dark" /><KeyboardAvoidingView style={styles.screen} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
     {baseURL ? <Workspace key={baseURL} baseURL={baseURL} disconnect={() => setBaseURL(undefined)} /> : <ScrollView contentContainerStyle={styles.setup} keyboardShouldPersistTaps="handled">
-      <Text style={styles.brand}>AI Notes</Text><Text style={styles.title}>把随手记下的，留在自己的笔记里。</Text>
+      <Text style={styles.brand}>澄记</Text><Text style={styles.title}>把随手记下的，留在自己的笔记里。</Text>
       <Text style={styles.body}>连接你自己的云服务。账号和笔记不会发送到项目之外的默认服务。</Text>
       <Text style={styles.label}>服务地址</Text><TextInput accessibilityLabel="服务地址" style={styles.input} value={address} onChangeText={setAddress} autoCapitalize="none" autoCorrect={false} keyboardType="url" placeholder="https://你的笔记服务域名" />
       <Button label={connecting ? '连接中…' : '连接我的服务'} disabled={connecting} onPress={() => void connect()} />
@@ -187,7 +187,7 @@ function Workspace({ baseURL, disconnect }: { baseURL: string; disconnect(): voi
     setUser(session.data.user);
   }
   if (!user) return <ScrollView contentContainerStyle={styles.setup} keyboardShouldPersistTaps="handled">
-    <Text style={styles.brand}>AI Notes</Text><Text style={styles.title}>{register && providers?.emailPassword ? '创建自己的笔记账号' : '回到你的笔记'}</Text><Text style={styles.caption}>{baseURL}</Text>
+    <Text style={styles.brand}>澄记</Text><Text style={styles.title}>{register && providers?.emailPassword ? '创建自己的笔记账号' : '回到你的笔记'}</Text><Text style={styles.caption}>{baseURL}</Text>
     {!providers && !providerError && <><ActivityIndicator /><Text>正在加载登录方式…</Text></>}
     {!!providerError && <><Text accessibilityRole="alert" style={styles.error}>{providerError}</Text><Button label="重试加载登录方式" secondary disabled={busy} onPress={() => setProviderAttempt((value) => value + 1)} /></>}
     {providers?.github && <><Button label="使用 GitHub 登录" disabled={busy} onPress={() => void run(authenticateGithub)} /><Text style={styles.caption}>使用系统浏览器登录 GitHub，不在应用内嵌网页。回调需安装开发版应用。</Text></>}

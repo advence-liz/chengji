@@ -10,4 +10,4 @@ const close = async () => { await app.close(); process.exit(0); };
 process.once('SIGINT', close);
 process.once('SIGTERM', close);
 await app.listen({ host: process.env.AI_NOTES_HOST ?? '127.0.0.1', port: Number(process.env.AI_NOTES_PORT ?? 4317) });
-console.info(`AI Notes API listening on ${app.server.address() && process.env.AI_NOTES_PORT ? process.env.AI_NOTES_PORT : 4317}`);
+console.info(`Chengji API listening on ${app.server.address() && process.env.AI_NOTES_PORT ? process.env.AI_NOTES_PORT : 4317}`);

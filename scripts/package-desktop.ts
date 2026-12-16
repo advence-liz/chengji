@@ -116,7 +116,7 @@ export async function stageDesktop(source: string, target: string) {
   if (keyringMetadata.name !== '@napi-rs/keyring' || keyringMetadata.version !== '2.1.2' || keyringMetadata.main !== 'index.js' || nativeMetadata.name !== `@napi-rs/${binding}` || nativeMetadata.version !== keyringMetadata.version || nativeMetadata.main !== `keyring.${binding.slice('keyring-'.length)}.node`) throw new Error('Unexpected desktop keyring runtime package');
   await stageSemanticRuntime(source, target);
   const { version } = JSON.parse(await readFile(join(project, 'package.json'), 'utf8'));
-  await writeFile(join(target, 'package.json'), JSON.stringify({ name: 'ai-notes-desktop', version, type: 'module', main: 'main.mjs' }));
+  await writeFile(join(target, 'package.json'), JSON.stringify({ name: 'chengji-desktop', version, type: 'module', main: 'main.mjs' }));
 }
 
 async function main() {
@@ -129,7 +129,7 @@ async function main() {
     await stageDesktop(join(project, 'apps/desktop/dist'), stage);
     const { version: electronVersion } = JSON.parse(await readFile(join(project, 'node_modules/electron/package.json'), 'utf8'));
     const output = join(project, 'dist', `desktop-${Date.now()}`);
-    const paths = await packager({ dir: stage, out: output, name: 'AI Notes', executableName: 'AI Notes', platform: process.platform as 'darwin' | 'linux' | 'win32', arch: process.arch as 'arm64' | 'x64', electronVersion, ...(process.env.AI_NOTES_ELECTRON_ZIP_DIR ? { electronZipDir: process.env.AI_NOTES_ELECTRON_ZIP_DIR } : {}), asar: semanticAsar, prune: false, overwrite: false, appBundleId: 'app.ainotes.desktop', protocols: [{ name: 'AI Notes authentication', schemes: ['ainotes'] }] });
+    const paths = await packager({ dir: stage, out: output, name: 'Chengji', executableName: 'Chengji', platform: process.platform as 'darwin' | 'linux' | 'win32', arch: process.arch as 'arm64' | 'x64', electronVersion, ...(process.env.AI_NOTES_ELECTRON_ZIP_DIR ? { electronZipDir: process.env.AI_NOTES_ELECTRON_ZIP_DIR } : {}), asar: semanticAsar, prune: false, overwrite: false, appBundleId: 'app.ainotes.desktop', protocols: [{ name: 'Chengji authentication', schemes: ['ainotes'] }] });
     console.log(JSON.stringify({ signed: false, notarized: false, purpose: 'local-development', paths }, null, 2));
   } finally { await rm(temporary, { recursive: true, force: true }); }
 }

@@ -7,6 +7,8 @@ import { channels, type FileRequest } from './contracts.ts';
 
 const mocks = vi.hoisted(() => ({
   handlers: new Map<string, (...args: unknown[]) => Promise<unknown>>(),
+  setName: vi.fn(),
+  setPath: vi.fn(),
   fork: vi.fn(),
   showOpenDialog: vi.fn(),
   showMessageBox: vi.fn(),
@@ -27,7 +29,7 @@ vi.mock('@napi-rs/keyring', () => ({ AsyncEntry: class {
   getPassword = mocks.credentials.getPassword;
 } }));
 vi.mock('electron', () => ({
-  app: { setName: vi.fn(), requestSingleInstanceLock: mocks.ownsProfile, whenReady: () => Promise.resolve(), getPath: mocks.profile, on: vi.fn(), quit: vi.fn(), exit: mocks.exit, get runningUnderARM64Translation() { return mocks.translated(); } },
+  app: { setName: mocks.setName, setPath: mocks.setPath, requestSingleInstanceLock: mocks.ownsProfile, whenReady: () => Promise.resolve(), getPath: mocks.profile, on: vi.fn(), quit: vi.fn(), exit: mocks.exit, get runningUnderARM64Translation() { return mocks.translated(); } },
   BrowserWindow: class {
     webContents = { setWindowOpenHandler: vi.fn(), on: vi.fn() };
     on = vi.fn();
@@ -75,6 +77,11 @@ describe('desktop main-process bounded IPC controls', () => {
     expect((await invoke(channels.chooseDirectory)).error).toBeUndefined();
   });
   afterEach(async () => { worker.emit('exit', 0); await tick(); vi.useRealTimers(); vi.unstubAllEnvs(); });
+
+  it('uses the Chengji display name while keeping the existing local userData directory', async () => {
+    expect(mocks.setName).toHaveBeenCalledWith('Chengji');
+    expect(mocks.setPath).toHaveBeenCalledWith('userData', join('/synthetic-profile', 'AI Notes'));
+  });
 
   it('pins the same non-sensitive local runtime snapshot before file-model send confirmation',async()=>{
     const snapshot={version:7,config:{provider:'deepseek',model:'managed-model'},disabledTools:['read_local_file'],prompts:{version:7,templates:{}}};

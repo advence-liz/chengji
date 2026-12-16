@@ -76,7 +76,7 @@ it('stages the complete standalone runtime but never old project data, keys or u
   try {
     await stageDesktop(source, target);
     expect(await tree(target)).toEqual([...required, ...semanticFiles, 'package.json'].sort());
-    expect(JSON.parse(await readFile(join(target, 'package.json'), 'utf8'))).toMatchObject({ main: 'main.mjs', type: 'module', version: '0.1.0' });
+    expect(JSON.parse(await readFile(join(target, 'package.json'), 'utf8'))).toMatchObject({ name: 'chengji-desktop', main: 'main.mjs', type: 'module', version: '0.1.0' });
     for (const name of required.filter(name => !name.endsWith('package.json'))) expect(await readFile(join(target, name), 'utf8')).toBe(`fixture ${name}`);
     await expect(stageDesktop(source, target)).rejects.toThrow();
   } finally { await rm(root, { recursive: true, force: true }); }

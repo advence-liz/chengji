@@ -9,7 +9,7 @@ import { promisify } from 'node:util';
 export type WebCommand = (command: string, args: string[]) => Promise<string>;
 const project = fileURLToPath(new URL('..', import.meta.url));
 const execute = promisify(execFile);
-const deliveryFiles = ['ai-notes-web-static.tar.gz', 'ai-notes-web-image.tar', 'manifest.json'];
+const deliveryFiles = ['chengji-web-static.tar.gz', 'chengji-web-image.tar', 'manifest.json'];
 
 function packageEnvironment(parent: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = { AI_NOTES_ENABLE_MODEL: '0', LANGSMITH_TRACING: 'false', LANGCHAIN_TRACING_V2: 'false' };
@@ -44,7 +44,7 @@ export async function packageWeb(options: { root: string; revision: string; dirt
   await mkdir(join(root, 'dist'), { recursive: true });
   const output = await mkdtemp(join(root, 'dist', 'web-package-'));
   const attempt = randomUUID();
-  const image = `ai-notes:web-${options.revision}-${attempt}`;
+  const image = `chengji:web-${options.revision}-${attempt}`;
   try {
     await run('docker', ['build', '--tag', image, '--file', join(root, 'Dockerfile'), root]);
     const platform = (await run('docker', ['image', 'inspect', '--format', '{{.Os}}/{{.Architecture}}', image])).trim();
@@ -73,7 +73,7 @@ async function main() {
   const revision = process.env.GITHUB_SHA ?? (await execute('git', ['rev-parse', 'HEAD'], { cwd: project, env, timeout: 15_000 })).stdout.trim();
   const dirty = Boolean((await execute('git', ['status', '--porcelain'], { cwd: project, env, timeout: 15_000 })).stdout.trim());
   const result = await packageWeb({ root: project, revision, dirty });
-  console.log(JSON.stringify({ ...result, published: false, instructions: 'Verify SHA256SUMS; docker load --input ai-notes-web-image.tar; configure runtime environment and persistent database/assets before starting the image. The static archive alone does not include the API.' }, null, 2));
+  console.log(JSON.stringify({ ...result, published: false, instructions: 'Verify SHA256SUMS; docker load --input chengji-web-image.tar; configure runtime environment and persistent database/assets before starting the image. The static archive alone does not include the API.' }, null, 2));
 }
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   try { await main(); } catch { console.error('Web packaging failed; no artifact was published or production service changed'); process.exitCode = 1; }

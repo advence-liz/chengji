@@ -21,7 +21,7 @@ let directory: string;
 test.beforeAll(async () => {
   await admin.query(`CREATE DATABASE ${database}`);
   directory = await mkdtemp(join(tmpdir(), 'ai-notes-workbench-web-'));
-  app = await createApp({ pool, dataDir: directory, baseURL, authSecret: randomUUID() + randomUUID(), allowSignUp: true, registerRoutes: async (instance, services) => {
+  app = await createApp({ pool, dataDir: directory, baseURL, authSecret: randomUUID() + randomUUID(), allowSignUp: true, transcribeAudio: async () => '自动转写结果', registerRoutes: async (instance, services) => {
     await registerAgentRoutes(instance, services, async () => { throw new DomainError('MODEL_DISABLED', 'AI 尚未启用：隔离浏览器测试不调用真实模型', 503); });
     await registerStaticWeb(instance, resolve('apps/web/dist'));
   } });
@@ -122,6 +122,59 @@ test('appending media preserves the selected image and existing text', async ({ 
   await expect(page.locator('.note-prose audio')).toBeVisible();
   await expect(page.locator('.note-prose img')).toHaveCount(1);
   await expect(page.getByRole('textbox', { name: '笔记正文' })).toContainText('保留原来的文字');
+  await expect(page.getByRole('textbox', { name: '笔记正文' })).toContainText('转写：自动转写结果');
+});
+
+test('audio upload is transcribed automatically and the transcript persists after reload', async ({ page }) => {
+  await register(page);
+  await page.getByRole('button', { name: '新建空白笔记', exact: true }).click();
+  await expect(page.getByRole('button', { name: '插入图片', exact: true })).toBeEnabled();
+  await page.getByLabel('选择录音', { exact: true }).setInputFiles({ name: '会议录音.wav', mimeType: 'audio/wav', buffer: wave() });
+  await expect(page.locator('.note-prose audio')).toBeVisible();
+  await expect(page.getByRole('textbox', { name: '笔记正文' })).toContainText('转写：自动转写结果');
+  await expect(page.locator('.note-audio-block').getByRole('button', { name: '重新转写', exact: true })).toBeVisible();
+  await expect(page.getByText('已保存', { exact: true })).toBeVisible();
+  await page.reload();
+  await page.getByRole('button', { name: /^未命名笔记/ }).click();
+  await expect(page.locator('.note-prose audio')).toBeVisible();
+  await expect(page.getByRole('textbox', { name: '笔记正文' })).toContainText('转写：自动转写结果');
+  await expect(page.locator('.note-audio-block').getByRole('button', { name: '重新转写', exact: true })).toBeVisible();
+});
+
+test('audio stays saved without fabricated text when automatic transcription is unavailable', async ({ page }) => {
+  await register(page);
+  await page.getByRole('button', { name: '新建空白笔记', exact: true }).click();
+  await expect(page.getByRole('button', { name: '插入图片', exact: true })).toBeEnabled();
+  await page.route('**/api/assets/*/transcription', route => route.fulfill({ status: 503, contentType: 'application/json', body: JSON.stringify({ error: '本地转写模型未准备好或校验失败，请先准备离线模型。录音已保留，可稍后重试。', code: 'TRANSCRIPTION_MODEL_UNAVAILABLE' }) }));
+  await page.getByLabel('选择录音', { exact: true }).setInputFiles({ name: '会议录音.wav', mimeType: 'audio/wav', buffer: wave() });
+  await expect(page.locator('.note-prose audio')).toBeVisible();
+  await expect(page.getByRole('alert')).toContainText('录音已保存，但自动转写失败');
+  await expect(page.getByRole('alert')).toContainText('本地转写模型未准备好');
+  await expect(page.getByRole('textbox', { name: '笔记正文' })).not.toContainText('转写：');
+  await expect(page.getByText('已保存', { exact: true })).toBeVisible();
+  await page.reload();
+  await page.getByRole('button', { name: /^未命名笔记/ }).click();
+  const editor = page.getByRole('textbox', { name: '笔记正文' });
+  await expect(page.locator('.note-prose audio')).toBeVisible();
+  await expect(editor).not.toContainText('转写：');
+  const audioBlock = page.locator('.note-audio-block');
+  await expect(audioBlock).toHaveCount(1);
+  await expect(audioBlock.getByRole('button', { name: '转写录音', exact: true })).toBeVisible();
+  await page.unroute('**/api/assets/*/transcription');
+  await audioBlock.getByRole('button', { name: '转写录音', exact: true }).click();
+  await expect(editor).toContainText('转写：自动转写结果');
+  await expect(audioBlock.getByRole('button', { name: '重新转写', exact: true })).toBeVisible();
+  await expect(page.getByText('已保存', { exact: true })).toBeVisible();
+  await page.route('**/api/assets/*/transcription', route => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ text: '第二次转写结果', model: 'test' }) }));
+  await audioBlock.getByRole('button', { name: '重新转写', exact: true }).click();
+  await expect(editor).toContainText('转写：第二次转写结果');
+  await expect(editor).not.toContainText('自动转写结果');
+  await expect(page.getByText('已保存', { exact: true })).toBeVisible();
+  await page.reload();
+  await page.getByRole('button', { name: /^未命名笔记/ }).click();
+  await expect(page.locator('.note-prose audio')).toBeVisible();
+  await expect(page.getByRole('textbox', { name: '笔记正文' })).toContainText('转写：第二次转写结果');
+  await expect(page.locator('.note-audio-block').getByRole('button', { name: '重新转写', exact: true })).toBeVisible();
 });
 
 test('real account, note editing, media, disabled AI, history, trash and phone layout', async ({ page }) => {
@@ -273,9 +326,93 @@ test('two editing tabs preserve conflicting content as a copy rather than overwr
   await expect(page.getByRole('textbox', { name: '笔记正文' })).toContainText('第一个窗口的新内容');
 });
 
+const syntheticMicrophone = () => {
+  // Chromium's fake audio capture can leave getUserMedia pending on macOS; an in-browser Web Audio microphone exercises the same recording and MediaRecorder UI without physical hardware.
+  const original = MediaDevices.prototype.getUserMedia;
+  MediaDevices.prototype.getUserMedia = async function (constraints) {
+    const audio = constraints?.audio;
+    const video = constraints?.video;
+    if (audio === undefined || audio === false || (video !== undefined && video !== false)) return original.call(this, constraints);
+    const context = new AudioContext();
+    void context.resume().catch(() => undefined);
+    const oscillator = context.createOscillator();
+    const destination = context.createMediaStreamDestination();
+    oscillator.connect(destination);
+    oscillator.start();
+    const track = destination.stream.getAudioTracks()[0];
+    const stop = track.stop.bind(track);
+    track.stop = () => { stop(); oscillator.stop(); void context.close(); };
+    return destination.stream;
+  };
+};
+
+const syntheticTabAudio = () => {
+  const original = MediaDevices.prototype.getDisplayMedia;
+  MediaDevices.prototype.getDisplayMedia = async function (constraints) {
+    if (!constraints?.audio || !constraints?.video) return original.call(this, constraints);
+    const canvas = document.createElement('canvas'); canvas.width = 2; canvas.height = 2;
+    const videoTrack = canvas.captureStream(1).getVideoTracks()[0];
+    const stopVideo = videoTrack.stop.bind(videoTrack);
+    videoTrack.stop = () => { stopVideo(); (window as unknown as { __tabVideoStopped?: boolean }).__tabVideoStopped = true; };
+    const context = new AudioContext();
+    void context.resume().catch(() => undefined);
+    const oscillator = context.createOscillator();
+    const destination = context.createMediaStreamDestination();
+    oscillator.connect(destination);
+    oscillator.start();
+    const audioTrack = destination.stream.getAudioTracks()[0];
+    const stopAudio = audioTrack.stop.bind(audioTrack);
+    audioTrack.stop = () => { stopAudio(); oscillator.stop(); void context.close(); };
+    return new MediaStream([videoTrack, audioTrack]);
+  };
+};
+
+const syntheticTabWithoutAudio = () => {
+  const original = MediaDevices.prototype.getDisplayMedia;
+  MediaDevices.prototype.getDisplayMedia = async function (constraints) {
+    if (!constraints?.audio || !constraints?.video) return original.call(this, constraints);
+    const canvas = document.createElement('canvas'); canvas.width = 2; canvas.height = 2;
+    const videoTrack = canvas.captureStream(1).getVideoTracks()[0];
+    const stopVideo = videoTrack.stop.bind(videoTrack);
+    videoTrack.stop = () => { stopVideo(); (window as unknown as { __tabVideoStopped?: boolean }).__tabVideoStopped = true; };
+    return new MediaStream([videoTrack]);
+  };
+};
+
+test.describe('recording another browser tab as audio, not the physical microphone', () => {
+  test('records tab audio, releases the shared video track, uploads and transcribes', async ({ page }) => {
+    await page.addInitScript(syntheticTabAudio);
+    await register(page);
+    await page.getByRole('button', { name: '新建空白笔记', exact: true }).click();
+    const tabRecord = page.getByRole('button', { name: '录制标签页声音', exact: true });
+    await expect(tabRecord).toBeVisible();
+    await tabRecord.click();
+    await expect(page.getByRole('button', { name: /^结束录音 0:0[1-9]/ })).toBeVisible();
+    await expect(page.getByRole('button', { name: '开始录音', exact: true })).toBeDisabled();
+    await page.getByRole('button', { name: /^结束录音/ }).click();
+    await expect(page.getByText('录音已停止，尚未上传', { exact: true })).toBeVisible();
+    expect(await page.evaluate(() => (window as unknown as { __tabVideoStopped?: boolean }).__tabVideoStopped)).toBe(true);
+    await page.getByRole('button', { name: '保存到笔记', exact: true }).click();
+    await expect(page.getByText('录音已停止，尚未上传', { exact: true })).toHaveCount(0);
+    await expect(page.getByRole('textbox', { name: '笔记正文' })).toContainText('转写：自动转写结果');
+    await expect(page.locator('.note-prose audio')).toBeVisible();
+  });
+
+  test('explains how to share tab audio when no audio track was selected', async ({ page }) => {
+    await page.addInitScript(syntheticTabWithoutAudio);
+    await register(page);
+    await page.getByRole('button', { name: '新建空白笔记', exact: true }).click();
+    await page.getByRole('button', { name: '录制标签页声音', exact: true }).click();
+    await expect(page.getByRole('alert')).toContainText('未获得标签页音频');
+    await expect(page.getByRole('button', { name: '录制标签页声音', exact: true })).toBeEnabled();
+    await expect(page.getByRole('button', { name: /^结束录音/ })).toHaveCount(0);
+  });
+});
+
 test.describe('recording with a synthetic browser microphone, not the physical microphone', () => {
   test.use({ permissions: ['microphone'] });
   test('record, stop, protect the unsaved recording, upload and play after reload', async ({ page }) => {
+    await page.addInitScript(syntheticMicrophone);
     await register(page);
     await page.getByRole('button', { name: '新建空白笔记', exact: true }).click();
     await page.getByRole('button', { name: '开始录音', exact: true }).click();
@@ -285,13 +422,39 @@ test.describe('recording with a synthetic browser microphone, not the physical m
     await expect(page.getByRole('button', { name: '新建笔记', exact: true })).toBeDisabled();
     await page.getByRole('button', { name: '保存到笔记', exact: true }).click();
     await expect(page.getByText('录音已停止，尚未上传', { exact: true })).toHaveCount(0);
+    await expect(page.getByRole('textbox', { name: '笔记正文' })).toContainText('转写：自动转写结果');
     await expect(page.getByText('已保存', { exact: true })).toBeVisible();
     await page.reload(); await page.getByRole('button', { name: /^未命名笔记/ }).click();
     const audio = page.locator('.note-prose audio');
     await expect(audio).toBeVisible();
+    await expect(page.getByRole('textbox', { name: '笔记正文' })).toContainText('转写：自动转写结果');
     await audio.evaluate(async (element: HTMLAudioElement) => { await element.play(); });
     await expect.poll(() => audio.evaluate((element: HTMLAudioElement) => element.currentTime)).toBeGreaterThan(0);
     await audio.evaluate((element: HTMLAudioElement) => element.pause());
+  });
+
+  test('voice input inserts dictated text into the note without keeping an audio attachment', async ({ page }) => {
+    await page.addInitScript(syntheticMicrophone);
+    await register(page);
+    await page.getByRole('button', { name: '新建空白笔记', exact: true }).click();
+    await expect(page.getByRole('textbox', { name: '笔记标题' })).toHaveValue('未命名笔记');
+    const [note] = await page.request.get('/api/notes').then(response => response.json()) as { id: string; revision: number; title: string }[];
+    const longDocument = { type: 'doc', content: Array.from({ length: 40 }, (_, index) => ({ type: 'paragraph', content: [{ type: 'text', text: `第 ${index + 1} 段较长的正文，语音输入入口不应被挤出首屏。` }] })) };
+    await page.request.patch(`/api/notes/${note.id}`, { data: { baseRevision: note.revision, title: note.title, document: longDocument } });
+    await page.reload(); await page.getByRole('button', { name: /^未命名笔记/ }).click();
+    const formattingToolbar = page.getByRole('toolbar', { name: '文字格式' });
+    const voiceInput = formattingToolbar.getByRole('button', { name: '语音输入', exact: true });
+    await expect(voiceInput).toBeInViewport();
+    await voiceInput.click();
+    await expect(formattingToolbar.getByRole('button', { name: /^结束语音输入 0:0[1-9]/ })).toBeVisible();
+    await formattingToolbar.getByRole('button', { name: /^结束语音输入/ }).click();
+    await expect(page.getByRole('textbox', { name: '笔记正文' })).toContainText('自动转写结果');
+    await expect(page.locator('.note-prose audio')).toHaveCount(0);
+    await expect(page.getByRole('button', { name: '保存到笔记', exact: true })).toHaveCount(0);
+    await expect(page.getByText('已保存', { exact: true })).toBeVisible();
+    await page.reload(); await page.getByRole('button', { name: /^未命名笔记/ }).click();
+    await expect(page.getByRole('textbox', { name: '笔记正文' })).toContainText('自动转写结果');
+    await expect(page.locator('.note-prose audio')).toHaveCount(0);
   });
 });
 

@@ -32,7 +32,7 @@ jobs:
       - name: Locate the actual packaged executable
         id: bundle
         run: |
-          $apps = @(Get-ChildItem -Path 'dist/desktop-*/AI Notes-win32-x64/AI Notes.exe' -File)
+          $apps = @(Get-ChildItem -Path 'dist/desktop-*/Chengji-win32-x64/Chengji.exe' -File)
           if ($apps.Count -ne 1) { throw 'Expected exactly one packaged Windows x64 executable' }
           "exe=$($apps[0].FullName)" >> $env:GITHUB_OUTPUT
           "directory=$($apps[0].DirectoryName)" >> $env:GITHUB_OUTPUT
@@ -51,7 +51,7 @@ jobs:
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: ai-notes-windows-ui-${{ github.sha }}
+          name: chengji-windows-ui-${{ github.sha }}
           path: test-results/windows-desktop/
           if-no-files-found: ignore
           retention-days: 14
@@ -60,15 +60,15 @@ jobs:
           BUNDLE: ${{ steps.bundle.outputs.directory }}
         run: |
           $output = New-Item -ItemType Directory -Path dist/windows-artifacts
-          $zip = Join-Path $output.FullName 'AI-Notes-windows-x64.zip'
+          $zip = Join-Path $output.FullName 'Chengji-windows-x64.zip'
           tar.exe -a -c -f $zip -C (Split-Path -Parent $env:BUNDLE) (Split-Path -Leaf $env:BUNDLE)
           if ($LASTEXITCODE -ne 0) { throw 'Windows package archive failed' }
           $digest = (Get-FileHash -Algorithm SHA256 -LiteralPath $zip).Hash.ToLowerInvariant()
-          "$digest  AI-Notes-windows-x64.zip" | Set-Content -Encoding ascii (Join-Path $output.FullName 'SHA256SUMS')
+          "$digest  Chengji-windows-x64.zip" | Set-Content -Encoding ascii (Join-Path $output.FullName 'SHA256SUMS')
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         id: release-artifact
         with:
-          name: ai-notes-desktop-windows-x64-${{ github.sha }}
+          name: chengji-desktop-windows-x64-${{ github.sha }}
           path: dist/windows-artifacts/
           if-no-files-found: error
           retention-days: 14

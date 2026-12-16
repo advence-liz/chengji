@@ -38,11 +38,14 @@ it('kills the real worker process, waits for unchanged production leases and aut
     await expect.poll(() => first.messages.some(message => message.type === 'model-boundary'), { timeout: 10_000 }).toBe(true);
     const run = (await pool.query('SELECT * FROM agent_runs WHERE request_id=$1', [task.requestId])).rows[0];
     const assistant = (await pool.query("SELECT * FROM agent_messages WHERE request_id=$1 AND role='assistant'", [task.requestId])).rows[0];
-    const checkpoint = await new PostgresAgentCheckpointer(pool, 'restart-owner', run.id).getTuple({ configurable: { thread_id: run.id } });
-    const messages = checkpoint?.checkpoint.channel_values.messages as BaseMessage[];
-    expect(messages.some(message => isToolMessage(message) && message.name === 'create_note')).toBe(true);
-    expect(messages.filter(isAIMessage).at(-1)?.tool_calls).toHaveLength(1);
-    expect((await pool.query("SELECT id FROM notes WHERE user_id='restart-owner' AND title='Restart original'")).rowCount).toBe(1);
+    // The model boundary signal reaches this process over IPC; wait until the tool result and note write are durably visible before killing the worker.
+    await expect.poll(async () => {
+      const checkpoint = await new PostgresAgentCheckpointer(pool, 'restart-owner', run.id).getTuple({ configurable: { thread_id: run.id } });
+      const messages = checkpoint?.checkpoint.channel_values.messages as BaseMessage[] | undefined;
+      const note = await pool.query("SELECT id FROM notes WHERE user_id='restart-owner' AND title='Restart original'");
+      return Boolean(messages?.some(message => isToolMessage(message) && message.name === 'create_note')
+        && messages.filter(isAIMessage).at(-1)?.tool_calls?.length === 1 && note.rowCount === 1);
+    }, { timeout: 10_000, interval: 100 }).toBe(true);
     const stopped = once(first.child, 'exit'); first.child.kill('SIGKILL'); await stopped;
     // No injected clock or shortened lease: wait until task (15s), run (30s), and assistant (120s) leases really expire.
     await expect.poll(async () => (await pool.query(`SELECT NOT EXISTS(SELECT 1 FROM background_tasks WHERE id=$1 AND lease_expires_at>clock_timestamp())

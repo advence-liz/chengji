@@ -140,8 +140,8 @@ describe('downloadable package workflow', () => {
     expect(web?.steps.map((step: { run?: string }) => step.run ?? '').join('\n')).toContain('pnpm exec tsx scripts/package-web.ts');
     const upload = web.steps.find((step: { uses?: string }) => step.uses?.startsWith('actions/upload-artifact@'));
     expect(upload.with.path.trim().split('\n')).toEqual([
-      'dist/web-package-*/ai-notes-web-static.tar.gz',
-      'dist/web-package-*/ai-notes-web-image.tar',
+      'dist/web-package-*/chengji-web-static.tar.gz',
+      'dist/web-package-*/chengji-web-image.tar',
       'dist/web-package-*/manifest.json',
       'dist/web-package-*/SHA256SUMS',
     ]);
@@ -184,20 +184,20 @@ describe('Web package assembly', () => {
       const container = commands.find(step => step.args[0] === 'create')!.args[2];
       expect(container).toMatch(/^ai-notes-web-export-[a-f0-9-]{36}$/);
       const image = commands.find(step => step.command === 'docker' && step.args[0] === 'build')!.args[2];
-      expect(image).toMatch(new RegExp(`^ai-notes:web-${revision}-[a-f0-9-]{36}$`));
+      expect(image).toMatch(new RegExp(`^chengji:web-${revision}-[a-f0-9-]{36}$`));
       expect(commands.find(step => step.args[0] === 'create')?.args).toEqual(['create', '--name', container, image]);
       expect(commands.find(step => step.args[0] === 'cp')?.args).toEqual(['cp', `${container}:/app/apps/web/dist/.`, join(result.output, 'static')]);
-      expect(commands.find(step => step.command === 'tar')?.args).toEqual(['-czf', join(result.output, 'ai-notes-web-static.tar.gz'), '-C', join(result.output, 'static'), ...(process.platform === 'darwin' ? ['--no-mac-metadata'] : []), '.']);
+      expect(commands.find(step => step.command === 'tar')?.args).toEqual(['-czf', join(result.output, 'chengji-web-static.tar.gz'), '-C', join(result.output, 'static'), ...(process.platform === 'darwin' ? ['--no-mac-metadata'] : []), '.']);
       expect(commands.at(-1)?.args).toEqual(['rm', container]);
-      expect(await readFile(join(result.output, 'ai-notes-web-static.tar.gz'), 'utf8')).toBe('<main>same-image-static</main>');
+      expect(await readFile(join(result.output, 'chengji-web-static.tar.gz'), 'utf8')).toBe('<main>same-image-static</main>');
       expect(await readFile(join(root, 'apps/web/dist/index.html'), 'utf8')).toBe('stale-host-build');
       const { readdir } = await import('node:fs/promises');
-      expect((await readdir(result.output)).sort()).toEqual(['SHA256SUMS', 'ai-notes-web-image.tar', 'ai-notes-web-static.tar.gz', 'manifest.json']);
+      expect((await readdir(result.output)).sort()).toEqual(['SHA256SUMS', 'chengji-web-image.tar', 'chengji-web-static.tar.gz', 'manifest.json']);
       const manifest = JSON.parse(await readFile(join(result.output, 'manifest.json'), 'utf8'));
       expect(manifest).toMatchObject({ version: '0.1.0', revision, dirty: true, image, platform: 'linux/amd64', published: false });
       expect(JSON.stringify(manifest)).not.toContain('SYNTHETIC_PRIVATE_VALUE');
       const sums = await readFile(join(result.output, 'SHA256SUMS'), 'utf8');
-      for (const file of ['ai-notes-web-static.tar.gz', 'ai-notes-web-image.tar', 'manifest.json']) {
+      for (const file of ['chengji-web-static.tar.gz', 'chengji-web-image.tar', 'manifest.json']) {
         expect(sums).toContain(`${createHash('sha256').update(await readFile(join(result.output, file))).digest('hex')}  ${file}\n`);
       }
       expect(sums.trim().split('\n')).toHaveLength(3);
@@ -236,7 +236,7 @@ describe('Web package assembly', () => {
       const results = await Promise.all([first, packageWeb({ root, revision, dirty: true, run })]);
       const tags = [];
       for (const result of results) {
-        expect(await readFile(join(result.output, 'ai-notes-web-static.tar.gz'), 'utf8')).toBe(await readFile(join(result.output, 'ai-notes-web-image.tar'), 'utf8'));
+        expect(await readFile(join(result.output, 'chengji-web-static.tar.gz'), 'utf8')).toBe(await readFile(join(result.output, 'chengji-web-image.tar'), 'utf8'));
         tags.push(JSON.parse(await readFile(join(result.output, 'manifest.json'), 'utf8')).image);
       }
       expect(new Set(tags).size).toBe(2);

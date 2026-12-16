@@ -44,12 +44,13 @@ export function AgentApprovals({requestId,onChanged}:{requestId:string|null;onCh
   const [error,setError]=useState('');
   const [refresh,setRefresh]=useState(0);
   const changing=useRef(false);
+  const previousStatus=useRef<string|undefined>(undefined);
   const currentRequest=useRef(requestId);currentRequest.current=requestId;
   const onChangedRef=useRef(onChanged);onChangedRef.current=onChanged;
-  useEffect(()=>{setRun(null);setError('');},[requestId]);
+  useEffect(()=>{previousStatus.current=undefined;setRun(null);setError('');},[requestId]);
   useEffect(()=>{
     if(!requestId) return;
-    const controller=new AbortController();let timer:ReturnType<typeof setTimeout>|undefined;let previousStatus:string|undefined;let emptyReads=0;
+    const controller=new AbortController();let timer:ReturnType<typeof setTimeout>|undefined;let emptyReads=0;
     const read=async()=>{
       let again=true;
       try{
@@ -57,8 +58,8 @@ export function AgentApprovals({requestId,onChanged}:{requestId:string|null;onCh
         if(controller.signal.aborted) return;
         const next=page.items[0]??null;setRun(next);setError('');
         if(next){
-          if(previousStatus && previousStatus!==next.status) onChangedRef.current?.();
-          previousStatus=next.status;
+          if(previousStatus.current && previousStatus.current!==next.status) onChangedRef.current?.();
+          previousStatus.current=next.status;
           again=['queued','running','waiting_approval','waiting_input'].includes(next.status);
         } else again=++emptyReads<40;
       }catch(reason){if(!controller.signal.aborted)setError(reason instanceof ApiError?reason.message:errorMessage(reason));}

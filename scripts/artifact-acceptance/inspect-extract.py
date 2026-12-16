@@ -52,8 +52,8 @@ for artifact in sorted((ROOT/'downloads-verified').iterdir()):
     if 'web-linux' in artifact.name:
         manifest=json.loads((package/'manifest.json').read_text())
         if manifest['revision'] != SHA or manifest['dirty'] is not False or manifest['platform'] != 'linux/amd64' or manifest['published'] is not False: raise ValueError('Invalid CI manifest')
-        if set(e['file'].rsplit('/',1)[-1] for e in entries) != {'manifest.json','ai-notes-web-image.tar','ai-notes-web-static.tar.gz'}: raise ValueError('Incomplete Web checksums')
-        for name in ('ai-notes-web-static.tar.gz', 'ai-notes-web-image.tar'):
+        if set(e['file'].rsplit('/',1)[-1] for e in entries) != {'manifest.json','chengji-web-image.tar','chengji-web-static.tar.gz'}: raise ValueError('Incomplete Web checksums')
+        for name in ('chengji-web-static.tar.gz', 'chengji-web-image.tar'):
             dest=ROOT/('extract-'+name.replace('.','-'))
             dest.mkdir()
             with tarfile.open(package/name) as archive:

@@ -29,10 +29,10 @@ jobs:
       - run: pnpm exec tsx scripts/package-web.ts
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: ai-notes-web-linux-amd64-${{ github.sha }}
+          name: chengji-web-linux-amd64-${{ github.sha }}
           path: |
-            dist/web-package-*/ai-notes-web-static.tar.gz
-            dist/web-package-*/ai-notes-web-image.tar
+            dist/web-package-*/chengji-web-static.tar.gz
+            dist/web-package-*/chengji-web-image.tar
             dist/web-package-*/manifest.json
             dist/web-package-*/SHA256SUMS
           retention-days: 14
@@ -40,7 +40,7 @@ jobs:
           if-no-files-found: error
       - name: Describe Web artifacts
         run: |
-          printf '%s\n' 'Web package includes the static frontend and a complete Linux Docker API/Web image.' 'Verify SHA256SUMS, then docker load --input ai-notes-web-image.tar.' 'Runtime database, stable auth secret, private assets and optional model/GitHub credentials are not included.' 'Static files alone require a same-origin API; no registry or deployment was changed.' >> "$GITHUB_STEP_SUMMARY"
+          printf '%s\n' 'Web package includes the static frontend and a complete Linux Docker API/Web image.' 'Verify SHA256SUMS, then docker load --input chengji-web-image.tar.' 'Runtime database, stable auth secret, private assets and optional model/GitHub credentials are not included.' 'Static files alone require a same-origin API; no registry or deployment was changed.' >> "$GITHUB_STEP_SUMMARY"
   desktop:
     needs: verify
     strategy:
@@ -77,7 +77,7 @@ jobs:
           const applications = [];
           for (const name of await readdir('dist')) {
             if (!name.startsWith('desktop-')) continue;
-            const application = resolve(join('dist', name, `AI Notes-darwin-${process.arch}`, 'AI Notes.app'));
+            const application = resolve(join('dist', name, `Chengji-darwin-${process.arch}`, 'Chengji.app'));
             if ((await stat(application).catch(() => null))?.isDirectory()) applications.push(application);
           }
           if (applications.length !== 1) throw new Error('Expected exactly one packaged application');
@@ -101,12 +101,12 @@ jobs:
           PACKAGE_ARCH: ${{ matrix.arch }}
         run: |
           mkdir -p dist/desktop-artifacts
-          ditto -c -k --sequesterRsrc --keepParent "$AI_NOTES_DESKTOP_PACKAGE" "dist/desktop-artifacts/AI-Notes-macos-${PACKAGE_ARCH}.zip"
+          ditto -c -k --sequesterRsrc --keepParent "$AI_NOTES_DESKTOP_PACKAGE" "dist/desktop-artifacts/Chengji-macos-${PACKAGE_ARCH}.zip"
           (cd dist/desktop-artifacts && shasum -a 256 ./*.zip > SHA256SUMS)
           printf '%s\n' 'macOS development application: unsigned and not notarized; Windows remains deferred.' 'The bundled workspace is tested without a remote API, Docker or login; original-file safety is tested separately.' 'AI_NOTES_DESKTOP_SERVICE_URL selects optional remote-service mode; it is not required for the local workspace.' 'DeepSeek model calls require a separately configured API key and network access; no paid models are called by this workflow.' 'No signing identity, credentials, private notes or model keys are bundled.' >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: ai-notes-desktop-macos-${{ matrix.arch }}-${{ github.sha }}
+          name: chengji-desktop-macos-${{ matrix.arch }}-${{ github.sha }}
           path: |
             dist/desktop-artifacts/*.zip
             dist/desktop-artifacts/SHA256SUMS

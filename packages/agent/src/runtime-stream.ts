@@ -17,10 +17,11 @@ export function agentStreamObservation(options: RuntimeObservation) {
   const messages = new Map<string, { id: string; chars: number; final: boolean }>();
   async function emit(event: AgentStreamEvent) {
     if (disabled) return;
-    // A disconnected or hanging observer is not a model/tool failure. Do not let it hold resources.
+    // A disconnected or hanging observer is not a model/tool failure. Do not let it hold resources,
+    // but leave enough time for a durable persistence write that is briefly slow under database load.
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
-      await Promise.race([Promise.resolve().then(() => options.onStreamEvent!(event)), new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error('Observer timeout')), 100); })]);
+      await Promise.race([Promise.resolve().then(() => options.onStreamEvent!(event)), new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error('Observer timeout')), 3000); })]);
     } catch { disabled = true; }
     finally { clearTimeout(timer); }
   }

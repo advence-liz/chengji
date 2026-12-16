@@ -1,6 +1,6 @@
 ---
 name: ai-notes-e2e-web
-description: AI Notes Web、Chromium、登录到 API 再回到页面的端到端验收；用户说验 Web、浏览器、分流页面或 Web 回归时使用。
+description: 澄记 Chengji Web、Chromium、登录到 API 再回到页面的端到端验收；用户说验 Web、浏览器、分流页面或 Web 回归时使用。
 ---
 
 # Web 端到端验收

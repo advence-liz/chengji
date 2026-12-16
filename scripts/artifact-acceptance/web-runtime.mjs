@@ -29,7 +29,7 @@ let context,page,stage='docker-load';
 const checks=['downloaded-ci-artifact-checksums-and-clean-manifest'];
 const resources={network,postgres,application,pgVolume,assetVolume};
 try{
-  const loaded=await docker(['load','--input',join(artifact,'ai-notes-web-image.tar')]);
+  const loaded=await docker(['load','--input',join(artifact,'chengji-web-image.tar')]);
   expect(loaded).toContain(manifest.image);
   expect(await docker(['image','inspect','--format','{{.Os}}/{{.Architecture}}',manifest.image])).toBe('linux/amd64');
   checks.push('downloaded-linux-amd64-docker-load');

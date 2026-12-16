@@ -102,7 +102,7 @@ test('renders safe Master draft and authoritative assistant Markdown while keepi
   await expect(link).toHaveAttribute('href', 'https://example.test/docs');await expect(link).toHaveAttribute('rel', 'noopener noreferrer');await expect(link).toHaveAttribute('referrerpolicy', 'no-referrer');
   await expect(draft.locator('img,iframe,script')).toHaveCount(0);
   await page.setViewportSize({ width: 390, height: 844 });
-  const table = draft.getByRole('region', { name: 'Markdown 表格' });await table.scrollIntoViewIfNeeded();
+  const table = draft.getByRole('region', { name: 'Markdown 表格' });await expect(table).toBeVisible();
   expect(await table.evaluate(element => element.scrollWidth > element.clientWidth)).toBe(true);
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
   await table.evaluate(element => { element.scrollLeft = element.scrollWidth; });expect(await table.evaluate(element => element.scrollLeft)).toBeGreaterThan(0);

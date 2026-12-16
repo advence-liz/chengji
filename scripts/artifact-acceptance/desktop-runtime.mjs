@@ -21,8 +21,8 @@ if (selectedArchitecture && !['arm64', 'x64'].includes(selectedArchitecture)) th
 const results = [];
 for (const arch of selectedArchitecture ? [selectedArchitecture] : ['arm64', 'x64']) {
   const output = await mkdtemp(join(root, `desktop-${arch}-runtime-`));
-  const application = join(root, `extract-AI-Notes-macos-${arch}`, 'AI Notes.app');
-  const executable = join(application, 'Contents/MacOS/AI Notes');
+  const application = join(root, `extract-Chengji-macos-${arch}`, 'Chengji.app');
+  const executable = join(application, 'Contents/MacOS/Chengji');
   const report = { passed: false, arch, application, output, expectedSHA: sha, sourceHashes, attempts: 1, automaticRetries: 0, firstAttemptPassed: false, checks: [], realModelCalls: 0, remoteServiceConfigured: false, boundaries: ['Unsigned and unnotarized development app; no signature, Gatekeeper or permission changes', ...(process.arch === 'arm64' && arch === 'x64' ? ['x64 executes through macOS Rosetta on this arm64 host'] : [])] };
   let stage = 'architecture';
   try {

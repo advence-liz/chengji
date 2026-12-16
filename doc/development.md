@@ -2,7 +2,7 @@
 
 **本文面向研发和维护者：研发优先验证 Web/Desktop 关键链路，正式发布完整验证本次各目标应用。** 普通用户从 [快速开始](guide/quick-start.md)和[完整使用手册](guide/index.md)开始。全面实现说明见[技术方案](technical/index.md)。
 
-验收策略统一见[两阶段工程交付](technical/engineering-and-operations.md#研发优先验证关键链路发布完整验证目标应用)：日常先跑受影响测试、类型检查和 lint，Web/Desktop 验真实关键旅程，其他端以单测为主；研发交付保留全量非付费门禁，正式发布再补齐各目标应用的完整实包/部署与产物验收。**推到 `main` 不代表正式发布完成。** 本文提供实际命令，不重复维护另一份验收矩阵。
+验收策略统一见[两阶段工程交付](technical/engineering-and-operations.md#研发优先验证关键链路发布完整验证目标应用)：日常先跑受影响测试、类型检查和 lint，Web/Desktop 验真实关键旅程，其他端以单测为主；研发交付保留全量非付费门禁，正式发布再补齐各目标应用的完整实包/部署与产物验收。**推到 `main` 不代表正式发布完成；文档站的 Pages 自动发布只更新静态阅读页面。** 本文提供实际命令，不重复维护另一份验收矩阵。
 
 [启动开发环境](#开发环境按-lockfile-重建) · [架构与边界](#技术架构与运行指南分开维护) · [测试打包](#自动验证通过后才构建分发包) · [下载验包](#下载产物必须核来源再实际运行) · [数据迁移](#业务数据迁移只写新目标)
 
@@ -20,11 +20,13 @@ pnpm run doctor
 | 目标 | 命令 | 行为 |
 | --- | --- | --- |
 | 独立桌面开发 | `pnpm desktop` | 构建随包界面并启动本机运行时，无需 Docker |
-| Web/API 热开发 | `pnpm dev` | 准备隔离 PostgreSQL；Web `http://127.0.0.1:4343`，API `http://127.0.0.1:4342` |
+| Web/API 热开发 | `pnpm dev` | Web `http://127.0.0.1:4343`，API `http://127.0.0.1:4342`；优先复用本地回环上 `127.0.0.1:55440` 的已有 PostgreSQL（可用 `AI_NOTES_DEV_DATABASE_URL` 显式指定），否则用 Docker 准备隔离数据库 |
 | Docker 本地体验 | `pnpm local` | 入口 `http://127.0.0.1:4340`，首次构建后复用镜像 |
 | 状态 / 重建 | `pnpm local:status` / `pnpm local:rebuild` | 前者只读，后者才将源码变更构建进镜像 |
 | CLI 原文件工具 | `pnpm cli --help` | 读取、提案、确认、拒绝、恢复，不是完整笔记管理 CLI |
 | 原生客户端 | `pnpm --dir apps/mobile android` / `pnpm --dir apps/mobile ios` | 构建原生开发客户端，需要平台 SDK、设备与可访问的 API |
+
+本地录音自动转写还需要 `ffmpeg` 与离线模型：先运行 `pnpm exec tsx scripts/prepare-transcription-model.ts` 准备到 `.data/whisper-model`（默认固定公开 Whisper small 量化模型约 242 MB 与许可证、校验大小和 SHA-256；已有正确目录会复用，已有旧模型或错误目录默认不覆盖，升级时显式加 `--replace`，新模型校验完成后才替换），`pnpm dev` 会自动使用该目录；也可用 `AI_NOTES_WHISPER_MODEL_DIR` 指定其他已校验目录，`AI_NOTES_FFMPEG_PATH` 指定 ffmpeg 路径，`AI_NOTES_WHISPER_LANGUAGE` 指定识别语言（默认 `zh`）。模型准备只下载公开模型资产，转写不发送个人音频，也不调用付费接口。
 
 开发启动可能继承终端模型配置；合成测试使用独立环境，关闭付费模型和 tracing。密钥只通过进程环境或桌面系统钥匙串使用，不写入 `.env`、脚本、报告或 Git。不要停止其他验收窗口、覆盖 profile 或删除保留的数据卷。
 
@@ -50,6 +52,7 @@ flowchart TB
 
 - `package.yml`（`.github/workflows/package.yml`）：推送 `main` 自动触发，也支持 `v*` 标签和手动触发。生成 macOS 双架构应用、Web 静态归档和完整 Linux amd64 API/Web Docker 镜像。
 - `verify.yml`（`.github/workflows/verify.yml`）：PR 独立验证，打包时复用同一验证链，不在普通 main 推送上重复启动。
+- `pages.yml`（`.github/workflows/pages.yml`）：推送 `main` 或手动触发，按仓库名设置 `DOCS_BASE` 并用固定提交 SHA 的官方 Pages Actions 发布 `dist/docs`；不连接笔记 API 或模型。
 - 非付费验证包括根目录和 Mobile 测试、类型检查、lint、隔离浏览器旅程；另有真正从零安装的隔离环境回归与固定版本 CLI 探针。
 - 两个 Mac runner 均运行实际 `.app`，通过独立空间、原文件安全、合成钥匙串保存 / 重启 / 移除、离线迁移后才归档。
 - CI 不调用付费模型，不接收个人模型 Key。真实模型、设备界面、Apple 签名 / 公证、正式自动升级和移动签名分发需分别验收。
@@ -66,6 +69,12 @@ pnpm package:web
 
 `pnpm verify` 串行运行全量非付费检查，输出本轮 `report.json` 路径。需要本地 PostgreSQL 与已安装的测试浏览器；不能替代真实设备和模型验收。
 
+Playwright 端到端测试按独立 spec 文件并行执行，默认每个可用 CPU 留一核且最多 3 个 worker，可用 `AI_NOTES_E2E_WORKERS=2 pnpm test:e2e` 显式限制并发。各 spec 使用独立端口、临时目录和 PostgreSQL 测试库，避免并行时共享状态。
+
+Vitest 单元测试同样按测试文件并行执行，默认每个可用 CPU 留一核且最多 4 个 worker，可用 `AI_NOTES_UNIT_WORKERS=2 pnpm test` 显式限制并发。各测试文件使用随机 PostgreSQL 测试库、独立 PGlite 或临时目录隔离状态。
+
+开发迭代可用 `pnpm test:affected` 只跑涉及变更的测试：它基于 `git diff HEAD`（含未跟踪文件）映射相关 Vitest 测试、Playwright spec，并默认先跑 `typecheck`、`lint`；需要核对计划用 `--dry-run`，按分支基线比较用 `--base origin/main`，只跑单元或浏览器测试用 `--unit-only` / `--e2e-only`，跳过类型与 lint 用 `--no-checks`。未匹配到专门 E2E 规则的应用源码会保守回退到全部浏览器测试并打印提示；Mobile 变更会提示运行 `pnpm maintain check mobile`。最终定稿仍应运行 `pnpm verify`，或提交后由 GitHub Actions 的 PR 验证工作流执行。
+
 新机隔离入口是 `scripts/clean-room.Dockerfile`，无缓存构建后运行，不挂宿主 HOME、凭证、依赖、Docker socket 或业务数据。容器内使用测试数据库和 Compose 配置解析工具，串行 bootstrap、doctor、verify；不启动嵌套 Docker daemon。CI 保存日志与报告，不把存在 workflow 视为仓库保护规则已生效。
 
 修改知识入口后，用固定版本执行上下文探针：
@@ -78,7 +87,7 @@ npm exec --yes --package=@anthropic-ai/claude-code@2.1.337 -- pnpm test:context
 
 ## 下载产物必须核来源，再实际运行
 
-入口要求 macOS、本机 Docker、Chrome、个人 GitHub 仓库权限，以及一个尚不存在的新证据目录：
+入口要求 macOS、本机 Docker、Chrome、目标 GitHub 仓库访问权限，以及一个尚不存在的新证据目录：
 
 ```bash
 python3 -I scripts/artifact-acceptance/pipeline.py \
@@ -110,12 +119,12 @@ x64 包在 arm64 主机上经 Rosetta 运行、Linux amd64 镜像经 Docker 模�
 
 ```bash
 pnpm desktop:data backup \
-  --app "/absolute/AI Notes.app" \
+  --app "/absolute/Chengji.app" \
   --profile /absolute/closed-profile \
   --output /absolute/new-backup-directory
 
 pnpm desktop:data restore \
-  --app "/absolute/AI Notes.app" \
+  --app "/absolute/Chengji.app" \
   --profile /absolute/new-profile \
   --from /absolute/trusted-backup-directory
 ```

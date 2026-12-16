@@ -1,6 +1,6 @@
 ---
 name: ai-notes-e2e-desktop
-description: AI Notes macOS Electron 安装包、独立运行、本地协议、Keychain 与桌面真实模型端到端；说验桌面包或 Rosetta 时使用。
+description: 澄记 Chengji macOS Electron 安装包、独立运行、本地协议、Keychain 与桌面真实模型端到端；说验桌面包或 Rosetta 时使用。
 ---
 
 # macOS 端到端验收

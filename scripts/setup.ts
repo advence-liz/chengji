@@ -158,8 +158,8 @@ export async function runDoctor(options: { directory?: string; structural?: bool
       const browser = await chromium.launch({ channel, headless: true, timeout: 20_000, env: setupEnvironment() });
       try {
         const page = await browser.newPage();
-        await page.setContent('<title>AI Notes doctor</title>');
-        if (await page.title() !== 'AI Notes doctor') throw new Error('Browser page probe failed');
+        await page.setContent('<title>Chengji doctor</title>');
+        if (await page.title() !== 'Chengji doctor') throw new Error('Browser page probe failed');
         return `${channel} ${browser.version()} launched, rendered and closed`;
       } finally { await browser.close(); }
     });

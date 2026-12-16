@@ -2,7 +2,7 @@
 
 **Mac 默认在本机使用，不需要注册或搭服务器；不配置 AI 密钥也能记笔记。** Web 和手机连接服务端，与 Mac 本机空间不是同一份数据，也不会自动同步。
 
-本手册面向个人使用者。当前界面名称为“澄记 / AI Notes”；仓库名称不代表应用已经改名。安装入口仍是开发预览包，不是正式签名发行版。
+本手册面向个人使用者。当前产品名称为“澄记 Chengji”；安装入口仍是 GitHub Actions 中的开发预览包，不是正式签名发行版。
 
 ## 先选数据位置，再选客户端
 
@@ -16,24 +16,24 @@
 
 当前提供 Mac 双架构和 Windows x64 开发预览包。Web 尚无默认公网使用地址；iOS/Android 暂无正式签名分发入口。开发客户端、模拟器和安装包不能互相替代。Windows 的实际窗口、媒体持久化与迁移由独立 Windows 工作流验收；不代表正式安装器、系统凭据或物理设备均已验证。
 
-## 从私有仓库获取匹配芯片的 Mac 包
+## 从 GitHub Actions 获取匹配芯片的 Mac 包
 
-1. 使用有仓库访问权限的 GitHub 账号打开当前仓库。
-2. 在 **Actions** 中找到应用打包工作流，选择状态为 **Success** 的运行。
-3. 在 **Artifacts** 下载匹配芯片的项目。
-4. 解压下载文件，再解压内层 `AI-Notes-macos-…zip`，得到 `AI Notes.app`。
+1. 打开当前 GitHub 仓库的 **Actions → Downloadable Web and Desktop packages**（配置见 `.github/workflows/package.yml`）。
+2. 选择一条状态为 **Success** 的运行。
+3. 在该页面底部 **Artifacts** 下载匹配芯片的产物；下载 GitHub Actions 产物需要登录 GitHub 账号。
+4. 解压下载文件，再解压内层应用 ZIP，得到 `Chengji.app`。
 5. 打开应用，点击 **新建笔记**。
 
-| Mac 类型 | 下载项前缀 |
-| --- | --- |
-| Apple 芯片 | `ai-notes-desktop-macos-arm64-` |
-| Intel 芯片 | `ai-notes-desktop-macos-x64-` |
+| Mac 类型 | 下载项前缀 | 内层应用 ZIP |
+| --- | --- | --- |
+| Apple 芯片 | `chengji-desktop-macos-arm64-` | `Chengji-macos-arm64.zip` |
+| Intel 芯片 | `chengji-desktop-macos-x64-` | `Chengji-macos-x64.zip` |
 
-可在“苹果菜单 → 关于本机”确认芯片。Actions 产物保留 14 天；没有成功产物、下载权限或校验信息时，请联系维护者，不要用来源不明的包替代。
+可在“苹果菜单 → 关于本机”确认芯片。Actions 产物仅保留有限时间；没有成功产物时，可按[研发指南](../development.md)在本地运行 `pnpm desktop:package` 构建，不要用来源不明的包替代。
 
 ### Windows x64 使用独立开发包
 
-在 **Actions → Windows x64 desktop package** 选择成功运行，下载前缀为 `ai-notes-desktop-windows-x64-` 的产物。解压内层 `AI-Notes-windows-x64.zip` 后打开其中的 `AI Notes.exe`。这是开发预览包，不是正式安装器；实际窗口、媒体持久化与迁移的 CI 验收不代表签名、系统凭据或物理音频设备全链路均已验证。
+在 **Actions → Windows x64 desktop package** 选择成功运行，下载前缀为 `chengji-desktop-windows-x64-` 的产物。解压内层 `Chengji-windows-x64.zip` 后打开其中的 `Chengji.exe`。这是开发预览包，不是正式安装器；实际窗口、媒体持久化与迁移的 CI 验收不代表签名、系统凭据或物理音频设备全链路均已验证。
 
 > 应用尚未完成 Apple 签名与公证。系统可能阻止打开；请保留安全提示并反馈，不要为了体验关闭系统安全保护。存在打包工作流不代表当前已产生可安装包。
 
