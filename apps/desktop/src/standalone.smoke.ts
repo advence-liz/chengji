@@ -59,6 +59,7 @@ const packaged = process.env.AI_NOTES_DESKTOP_PACKAGE;
 if (keychainModel && !packaged) throw new Error('--keychain-model requires an explicit packaged macOS .app');
 const credential = keychainModel ? new AsyncEntry('app.ainotes.desktop', `deepseek:${createHash('sha256').update(profile).digest('hex')}`) : undefined;
 const startupTimeout = smokeStartupTimeout(process.env.AI_NOTES_DESKTOP_TEST_ARCH, process.arch);
+const inferenceTimeout = Math.max(startupTimeout, 90_000);
 const expect = baseExpect.configure({ timeout: smokeAssertionTimeout(process.env.AI_NOTES_DESKTOP_TEST_ARCH, process.arch) });
 const options = {
   executablePath: packaged ? join(packaged, 'Contents/MacOS/Chengji') : electron as unknown as string,
@@ -204,7 +205,23 @@ try {
   });
   expect(transcriptionProbe.status, JSON.stringify(transcriptionProbe.body)).toBe(200);
   expect(transcriptionProbe.body).toEqual({ text: '', model: expect.stringContaining('whisper-small') });
-  checks.push('packaged offline Whisper model and worker transcribe a silent WAV without remote API, Docker or host ffmpeg');
+  const inferenceProbe = await page.evaluate(async () => {
+    const rate = 16000, frames = rate;
+    const wave = new Uint8Array(44 + frames * 2);
+    const view = new DataView(wave.buffer);
+    wave.set([82, 73, 70, 70], 0); view.setUint32(4, wave.length - 8, true); wave.set([87, 65, 86, 69], 8);
+    wave.set([102, 109, 116, 32], 12); view.setUint32(16, 16, true); view.setUint16(20, 1, true); view.setUint16(22, 1, true);
+    view.setUint32(24, rate, true); view.setUint32(28, rate * 2, true); view.setUint16(32, 2, true); view.setUint16(34, 16, true);
+    wave.set([100, 97, 116, 97], 36); view.setUint32(40, frames * 2, true);
+    for (let index = 0; index < frames; index += 1) view.setInt16(44 + index * 2, Math.round(Math.sin(2 * Math.PI * 440 * index / rate) * 0.3 * 32767), true);
+    const form = new FormData(); form.append('file', new File([wave], 'tone.wav', { type: 'audio/wav' }));
+    const response = await fetch('/api/transcription', { method: 'POST', body: form });
+    return { status: response.status, body: await response.json() };
+  });
+  expect(inferenceProbe.status, JSON.stringify(inferenceProbe.body)).toBe(200);
+  expect(typeof inferenceProbe.body.text).toBe('string');
+  expect(inferenceProbe.body.text.length).toBeGreaterThan(0);
+  checks.push('packaged offline Whisper model loads and performs silent and non-silent native inference without remote API, Docker or host ffmpeg');
   await page.getByRole('button', { name: '新建笔记', exact: true }).click();
   await page.getByRole('textbox', { name: '笔记标题' }).fill(`${title} 媒体`);
   const [imageChooser] = await Promise.all([
@@ -243,7 +260,7 @@ try {
   await page.getByRole('button', { name: '保存到笔记', exact: true }).click();
   const recordedAudio = page.locator('.note-prose audio');
   await expect(recordedAudio).toBeVisible();
-  await expect(page.getByRole('button', { name: '录制系统声音', exact: true })).toBeEnabled({ timeout: startupTimeout });
+  await expect(page.getByRole('button', { name: '录制系统声音', exact: true })).toBeEnabled({ timeout: inferenceTimeout });
   const recordingAlerts = await page.locator('[role=alert]').allInnerTexts();
   expect(recordingAlerts.filter(text => text.includes('转写失败'))).toEqual([]);
   const recordingBody = await page.getByRole('textbox', { name: '笔记正文' }).innerText();

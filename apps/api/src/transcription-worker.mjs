@@ -4,6 +4,7 @@ import { basename, dirname, sep } from 'node:path';
 import { pipeline, env } from '@huggingface/transformers';
 import * as OpenCC from 'opencc-js';
 import { decodeWavToFloat32 } from './audio-decoding.mjs';
+import { transcriptionModelOptions } from './transcription-model-options.mjs';
 
 const [modelDirectory, ffmpegPath = 'ffmpeg', language = 'zh'] = process.argv.slice(2);
 if (typeof modelDirectory !== 'string' || !modelDirectory || typeof process.send !== 'function') throw new Error('Transcription execution requires a trusted child-process launch');
@@ -101,7 +102,7 @@ async function decode(filePath) {
 let transcriber;
 async function loadTranscriber() {
   if (!transcriber) {
-    transcriber = await pipeline('automatic-speech-recognition', basename(modelDirectory), { dtype: 'q8', device: 'cpu', local_files_only: true });
+    transcriber = await pipeline('automatic-speech-recognition', basename(modelDirectory), transcriptionModelOptions);
   }
   return transcriber;
 }
