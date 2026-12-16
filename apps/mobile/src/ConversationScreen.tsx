@@ -3,7 +3,7 @@ import { ActivityIndicator, Keyboard, Pressable, ScrollView, StyleSheet, Text, T
 import { uuid } from 'expo';
 import type { Conversation, ConversationArchivePage, ConversationDetail, ConversationMessage, ConversationPage, ConversationWorkingState } from '../../../packages/core/src/index.ts';
 import { PersonalMemoriesScreen } from './PersonalMemoriesScreen.tsx';
-import { mergeArchivedMessages, savePersonalMemory } from './memory-state.ts';
+import { mergeArchivedMessages } from './memory-state.ts';
 import type { Note } from './document.ts';
 import { ResourcePicker } from './ResourcePicker.tsx';
 import { TaskScreen } from './TaskScreen.tsx';
@@ -27,7 +27,6 @@ export function ConversationScreen({ visible, api, referenceNote, onClose, onSav
   const [resources, setResources] = useState<TurnResources>({});
   const resourceHistory = useRef(new Map<string, TurnResources>());
   const [backgroundPending, setBackgroundPending] = useState<{ id: string; turn: PendingTurn } | null>(null);
-  const [confirmedSuggestions, setConfirmedSuggestions] = useState<Record<string, boolean>>({});
   const [materialsOpen, setMaterialsOpen] = useState(false);
   const [working, setWorking] = useState<ConversationWorkingState | null>(null);
   const [archive, setArchive] = useState<ConversationMessage[]>([]);
@@ -241,22 +240,31 @@ export function ConversationScreen({ visible, api, referenceNote, onClose, onSav
       if (current()) setMaterialsBusy(false);
     }
   }
-  async function rememberSuggestion(item: ConversationMessage) {
-    if (!item.memorySuggestion || item.memorySuggestion.action === 'delete' || lock.current || confirmedSuggestions[item.id]) return;
-    const id = view.current.id;
-    const token = ++view.current.version;
-    lock.current = true; setBusy(true); setError(''); setStatus('');
-    try {
-      const saved = await savePersonalMemory(api, item.memorySuggestion, null);
-      if (mounted.current) setConfirmedSuggestions((rows) => ({ ...rows, [item.id]: true }));
-      if (mounted.current && view.current.id === id && token === view.current.version) setStatus(`已确认记住“${saved.key}”，可在个人记忆中查看、编辑或删除。`);
-    } catch (error) { if (mounted.current && view.current.id === id && token === view.current.version) setError(errorMessage(error)); }
-    finally { lock.current = false; if (mounted.current) setBusy(false); }
-  }
   function suggestionCard(item: ConversationMessage) {
     if (item.role !== 'assistant' || item.status !== 'completed' || !item.memorySuggestion) return null;
-    if (item.memorySuggestion.action === 'delete') return <View style={styles.proposal}><Text style={styles.sessionTitle}>建议忘记：{item.memorySuggestion.key}</Text><Text style={styles.caption}>请在个人记忆中核对当前条目后确认删除。不会删除原来的聊天和摘要。</Text><Action label="管理个人记忆" disabled={busy || !!pending} onPress={() => setPersonalMemoriesOpen(true)} /></View>;
-    return <View style={styles.proposal}><Text style={styles.sessionTitle}>建议记住：{item.memorySuggestion.key}</Text><Text selectable style={styles.body}>{item.memorySuggestion.value}</Text><Text style={styles.caption}>{item.memorySuggestion.reason}</Text><Text style={styles.caption}>{confirmedSuggestions[item.id] ? '本次已确认保存。可前往个人记忆查看、编辑或删除。' : '不会自动保存。确认后才用于后续对话；已经保存的内容以个人记忆页为准。请勿保存密码或密钥。'}</Text><Action label={confirmedSuggestions[item.id] ? '本次已确认记住' : '确认记住'} disabled={busy || !!pending || !!confirmedSuggestions[item.id]} onPress={() => void rememberSuggestion(item)} /></View>;
+    const suggestion = item.memorySuggestion;
+    const result = suggestion.result;
+    const forgetting = suggestion.action === 'delete';
+    const tag = !result
+      ? '历史记忆建议（未执行）'
+      : result.status === 'skipped'
+        ? forgetting ? '未自动删除' : '未自动保存'
+        : result.status === 'unchanged'
+          ? forgetting ? '当前没有这条记忆' : '这条记忆已经保存'
+          : result.operation === 'deleted'
+            ? '已自动删除这条记忆'
+            : result.operation === 'updated'
+              ? '已自动更新个人记忆'
+              : '已自动记住';
+    return <View style={styles.proposal}>
+      <Text style={styles.sessionTitle}>{tag}</Text>
+      <Text selectable style={styles.body}>{suggestion.key}</Text>
+      {!forgetting && result?.operation === 'updated' && result.previousValue !== undefined && <><Text style={styles.caption}>之前</Text><Text selectable style={styles.body}>{result.previousValue}</Text><Text style={styles.caption}>现在</Text></>}
+      <Text selectable style={styles.body}>{suggestion.value}</Text>
+      <Text style={styles.caption}>{suggestion.reason}</Text>
+      <Text style={styles.caption}>{result ? `${result.message}。可在个人记忆查看、编辑或删除。` : '这是旧版本留下的记忆建议，尚未写入个人记忆。如仍需要，可在个人记忆手动添加。'}</Text>
+      <Action label="管理个人记忆" disabled={busy || !!pending} onPress={() => setPersonalMemoriesOpen(true)} />
+    </View>;
   }
   const listed = selectedId ? items.find((item) => item.id === selectedId) : undefined;
   const context = detail ? referenceLabel(detail, null) : pending?.conversationId === selectedId ? (pending.noteId ? `参考笔记：${pending.noteTitle ?? '原笔记'}` : '未关联笔记') : selectedId ? (listed ? referenceLabel({ conversation: listed, messages: [] }, null) : '正在读取参考笔记…') : referenceLabel(null, draftReference);

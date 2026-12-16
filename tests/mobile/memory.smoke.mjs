@@ -135,20 +135,16 @@ try {
   account = await driver.register(port);
   await driver.tap('AI 助手');
 
-  phase = 'pending personal memory and explicit confirmation';
+  phase = 'automatic personal memory update';
   assert.deepEqual(await driver.api(account, '/api/memories'), []);
-  const preference = await nativeTurn('请长期记住：我的常用出发地是南京。请发起待确认的个人记忆建议，不要说已经保存。简短回复。');
+  const preference = await nativeTurn('请长期记住：我的常用出发地是南京。自动记录即可，不需要让我确认。简短回复。');
   const candidate = completed(preference, 1).memorySuggestion;
-  assert(candidate?.value.includes('南京'), 'The real model must emit a pending personal memory suggestion');
-  assert.deepEqual(await driver.api(account, '/api/memories'), [], 'A model suggestion must not write personal Store before UI consent');
-  await driver.ensureVisible('确认记住'); await driver.capture('memory-before-consent');
-  await driver.tap('确认记住'); await driver.wait('本次已确认记住');
+  assert(candidate?.value.includes('南京'), 'The real model must emit an automatic personal memory update');
+  assert.equal(candidate?.result?.status, 'applied', 'The committed reply must report the automatically applied memory update');
   memories = await driver.api(account, '/api/memories');
   assert.equal(memories.length, 1); assert.equal(memories[0].key, candidate.key.trim()); assert.equal(memories[0].value, candidate.value.trim()); assert.equal(memories[0].revision, 1);
-  const confirmed = (await driver.screen()).nodes.find(node => node.a11y === '本次已确认记住');
-  assert(confirmed?.disabled, 'Confirmed suggestion must be visibly disabled against duplicate consent');
+  await driver.ensureVisible('已自动记住'); await driver.capture('memory-auto-applied');
   evidence.personalMemory = memories[0];
-  await driver.capture('memory-confirmed-once');
   await checkpoint(phase, { suggestionConversationId: preference.conversation.id, storedCount: 1 });
 
   phase = 'cross-conversation real memory recall';
@@ -218,7 +214,7 @@ try {
 
   phase = 'history reopen and continue the real conversation';
   await driver.tap('新对话'); await driver.reopen(detail.conversation.title);
-  detail = await nativeTurn(`${marker(27)} 继续之前的旅行规划，已有查询条件和等待确认预算的进度都保持不变。请用一句话概述下一步，不创建个人记忆建议。`, detail);
+  detail = await nativeTurn(`${marker(27)} 继续之前的旅行规划，已有查询条件和等待确认预算的进度都保持不变。请用一句话概述下一步，不更新个人记忆。`, detail);
   completed(detail, 27); await driver.capture('history-reopened-and-continued');
   evidence.conversationId = detail.conversation.id;
   await checkpoint(phase, { messages: detail.messages.length });

@@ -48,6 +48,7 @@ export default withMermaid(defineConfig({
         ],
         sidebar: {
           '/guide/': [{ text: '从记录到整理', items: [
+            { text: '产品全貌', link: '/guide/product-overview' },
             { text: '使用手册总览', link: '/guide/' },
             { text: '安装与快速开始', link: '/guide/quick-start' },
             { text: '笔记与资料库', link: '/guide/library' },

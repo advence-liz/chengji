@@ -40,11 +40,11 @@ describe.sequential('personal memory with real Postgres', () => {
     } finally { await restartedPool.end(); }
   });
 
-  it('uses only confirmed Store values across conversations, refreshes corrections and forgets without erasing history', async () => {
+  it('automatically saves, corrects, recalls and forgets conversational memory without user confirmation', async () => {
     const userId = owner();
     const conversations = new ConversationStore(pool);
     const suggestion = { key: '旅行偏好', value: '优先博物馆', reason: '用户明确要求记住' };
-    let model = fakeModel().respondWithTools([{ name: 'suggest_personal_memory', args: suggestion }]).respond(new AIMessage('请确认记忆。'));
+    let model = fakeModel().respondWithTools([{ name: 'suggest_personal_memory', args: suggestion }]).respond(new AIMessage('已记下。'));
     const execute = createConversationTurn({ store: conversations, memories: store, modelFactory: async () => model, acquireAgentPermit: localAgentPermit(), getNote: async () => null });
     async function turn(id: string, content: string, create = false) {
       const claim = await conversations.claim(userId, id, { content, requestId: randomUUID() }, create ? { noteId: null } : undefined);
@@ -53,36 +53,84 @@ describe.sequential('personal memory with real Postgres', () => {
       return detail.messages.at(-1)!;
     }
     const firstId = randomUUID();
-    expect(await turn(firstId, '请记住我的旅行偏好是优先博物馆', true)).toMatchObject({ memorySuggestion: suggestion });
-    expect(await store.list(userId)).toEqual([]);
+    expect(await turn(firstId, '请记住我的旅行偏好是优先博物馆', true)).toMatchObject({
+      memorySuggestion: { ...suggestion, result: { status: 'applied', operation: 'created' } },
+    });
+    const saved = await store.list(userId);
+    expect(saved).toHaveLength(1);
+    expect(saved[0]).toMatchObject({ key: suggestion.key, value: suggestion.value, revision: 1 });
+
     const recallId = randomUUID();
     const searchModel = () => fakeModel().respondWithTools([{ name: 'search_personal_memories', args: { query: '旅行偏好' } }]).respond(new AIMessage('已完成查询。'));
     const recalled = (memories: { key: string; value: string }[]) => ({ tool: 'search_personal_memories', query: { query: '旅行偏好' }, data: { memories } });
     model = searchModel();
-    expect((await turn(recallId, '查我的旅行偏好', true)).businessResults).toContainEqual(recalled([]));
+    expect((await turn(recallId, '查我的旅行偏好', true)).businessResults).toContainEqual(recalled([{ key: saved[0].key, value: saved[0].value }]));
 
-    // Explicit confirmation is the only Store write; model suggestions never write it.
-    const saved = await store.create(userId, { key: suggestion.key, value: suggestion.value });
+    const correction = { key: '旅行偏好', value: '优先安排博物馆', reason: '用户更正偏好' };
+    model = fakeModel().respondWithTools([{ name: 'suggest_personal_memory', args: correction }]).respond(new AIMessage('已更新。'));
+    expect(await turn(recallId, '把旅行偏好更正为优先安排博物馆')).toMatchObject({
+      memorySuggestion: { ...correction, result: { status: 'applied', operation: 'updated', previousValue: suggestion.value } },
+    });
+    const corrected = await store.list(userId);
+    expect(corrected).toEqual([expect.objectContaining({ id: saved[0].id, key: correction.key, value: correction.value, revision: 2 })]);
     model = searchModel();
-    expect((await turn(recallId, '现在查我的旅行偏好')).businessResults).toContainEqual(recalled([{ key: saved.key, value: saved.value }]));
-    const corrected = await store.update(userId, saved.id, { key: saved.key, value: '优先公园', baseRevision: saved.revision });
-    const correctedId = randomUUID();
+    expect((await turn(randomUUID(), '更正后查我的旅行偏好', true)).businessResults).toContainEqual(recalled([{ key: correction.key, value: correction.value }]));
+
+    const instruction = '这次优先公园，不按以前的博物馆偏好，也不要修改长期记忆';
     model = searchModel();
-    expect((await turn(correctedId, '更正后查我的旅行偏好', true)).businessResults).toContainEqual(recalled([{ key: corrected.key, value: corrected.value }]));
-    const instruction = '这次优先博物馆，不按以前的公园偏好，也不要修改长期记忆';
-    model = searchModel();
-    expect((await turn(correctedId, instruction)).businessResults).toContainEqual(recalled([{ key: corrected.key, value: corrected.value }]));
+    expect((await turn(recallId, instruction)).businessResults).toContainEqual(recalled([{ key: correction.key, value: correction.value }]));
     const envelope = JSON.parse(String(model.calls[0].messages.at(-1)!.content));
     expect(envelope.instruction).toBe(instruction);
-    expect(JSON.stringify(model.calls.at(-1))).toContain('Current user statements override remembered preferences.');
-    expect(await store.list(userId)).toEqual([corrected]);
+    expect(JSON.stringify(model.calls.at(-1))).toContain('Current user statements override remembered memories.');
 
-    await store.delete(userId, corrected.id, corrected.revision);
+    const forget = { action: 'delete' as const, key: correction.key, value: correction.value, reason: '用户明确要求忘记' };
+    model = fakeModel().respondWithTools([{ name: 'suggest_personal_memory', args: forget }]).respond(new AIMessage('已忘记。'));
+    expect(await turn(recallId, '忘记我的旅行偏好')).toMatchObject({
+      memorySuggestion: { ...forget, result: { status: 'applied', operation: 'deleted', previousValue: correction.value } },
+    });
+    expect(await store.list(userId)).toEqual([]);
+    expect(await store.search(userId, '旅行偏好')).toEqual([]);
+    // Original history and historical query receipts remain readable after deletion.
+    expect((await conversations.detail(userId, firstId)).messages.at(-1)?.memorySuggestion).toMatchObject({ value: suggestion.value });
     model = searchModel();
     expect((await turn(randomUUID(), '忘记后查我的旅行偏好', true)).businessResults).toContainEqual(recalled([]));
-    // A prior conversation retains its historical receipt, not a live Store value.
-    expect((await conversations.detail(userId, recallId)).messages.at(-1)?.businessResults).toContainEqual(recalled([{ key: saved.key, value: saved.value }]));
+    expect((await conversations.detail(userId, recallId)).messages.some(message => message.memorySuggestion?.value === correction.value)).toBe(true);
+
+    model = fakeModel().respondWithTools([{ name: 'suggest_personal_memory', args: { ...forget, reason: '再次忘记' } }]).respond(new AIMessage('当前没有这条记忆。'));
+    expect(await turn(recallId, '再次忘记我的旅行偏好')).toMatchObject({
+      memorySuggestion: { result: { status: 'unchanged', operation: 'unchanged' } },
+    });
+  });
+
+  it('skips unsafe, stale or full automatic memory writes without losing the reply', async () => {
+    const userId = owner();
+    const conversations = new ConversationStore(pool);
+    const executeWith = (model: ReturnType<typeof fakeModel>) => createConversationTurn({ store: conversations, memories: store, modelFactory: async () => model, acquireAgentPermit: localAgentPermit(), getNote: async () => null });
+    async function turn(id: string, model: ReturnType<typeof fakeModel>, content: string, create = false) {
+      const claim = await conversations.claim(userId, id, { content, requestId: randomUUID() }, create ? { noteId: null } : undefined);
+      const detail = await executeWith(model)(userId, id, claim);
+      expect(detail.messages.at(-1)?.status).toBe('completed');
+      return detail.messages.at(-1)!;
+    }
+    const secret = 'synthetic-not-a-real-secret-value';
+    const unsafe = await turn(randomUUID(), fakeModel().respondWithTools([{ name: 'suggest_personal_memory', args: { key: '登录密码', value: secret, reason: `记住 ${secret}` } }]).respond(new AIMessage('好的。')), '记住我的登录密码', true);
+    expect(unsafe.memorySuggestion).toMatchObject({ result: { status: 'skipped', operation: 'skipped', code: 'MEMORY_SENSITIVE' } });
+    expect(JSON.stringify(unsafe)).not.toContain(secret);
     expect(await store.list(userId)).toEqual([]);
+
+    const existing = await store.create(userId, { key: '旅行偏好', value: '优先河边散步' });
+    const staleDelete = await turn(randomUUID(), fakeModel().respondWithTools([{ name: 'suggest_personal_memory', args: { action: 'delete', key: existing.key, value: '优先公园', reason: '旧的忘记目标' } }]).respond(new AIMessage('未删除。')), '忘记旧的旅行偏好', true);
+    expect(staleDelete.memorySuggestion).toMatchObject({ result: { status: 'skipped', operation: 'skipped', message: expect.stringContaining('不一致') } });
+    expect(await store.list(userId)).toEqual([existing]);
+
+    await Promise.all(Array.from({ length: 99 }, (_, index) => store.create(userId, { key: `偏好${index}`, value: `内容${index}` })));
+    const full = await turn(randomUUID(), fakeModel().respondWithTools([{ name: 'suggest_personal_memory', args: { key: '第101条', value: '不会写入', reason: '超过上限' } }]).respond(new AIMessage('好的。')), '记住另一条', true);
+    expect(full.memorySuggestion).toMatchObject({ result: { status: 'skipped', operation: 'skipped', code: 'MEMORY_LIMIT' } });
+    expect((await store.list(userId)).some(memory => memory.key === '第101条')).toBe(false);
+
+    const unchanged = await turn(randomUUID(), fakeModel().respondWithTools([{ name: 'suggest_personal_memory', args: { key: existing.key, value: existing.value, reason: '重复确认' } }]).respond(new AIMessage('记得。')), '记住旅行偏好', true);
+    expect(unchanged.memorySuggestion).toMatchObject({ result: { status: 'unchanged', operation: 'unchanged' } });
+    expect((await store.list(userId)).find(memory => memory.id === existing.id)).toMatchObject({ revision: 1 });
   });
 
   it('isolates users and refuses stale updates or deletes without changing saved values', async () => {

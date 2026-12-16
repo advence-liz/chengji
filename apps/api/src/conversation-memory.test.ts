@@ -3,6 +3,7 @@ import { Pool } from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { ConversationStore, migrateConversationMemory, type ClaimedTurn } from './conversation-store.ts';
 import { migrateNotes, NotesStore } from './store.ts';
+import { migratePersonalMemory, PersonalMemoryStore } from './personal-memory.ts';
 import { textToDocument, type ConversationWorkingState as State, type ConversationArchivePage as Archive } from '../../../packages/core/src/index.ts';
 import type { ConversationReply } from '../../../packages/agent/src/index.ts';
 const database = `conversation_memory_${randomUUID().replaceAll('-', '')}`;
@@ -33,6 +34,7 @@ describe.sequential('durable conversation working state and complete archive', (
     await admin.query(`CREATE DATABASE ${database}`);
     await migrateNotes(pool);
     await migrateConversationMemory(pool);
+    await migratePersonalMemory(pool);
   });
   afterAll(async () => {
     await pool.end();
@@ -40,16 +42,20 @@ describe.sequential('durable conversation working state and complete archive', (
     await admin.end();
   });
 
-  it('persists a forget suggestion and historical query without treating either as a Store mutation', async () => {
+  it('persists an automatic forget result and historical query across database reconnection', async () => {
     const { id, claim } = await start('忘记旅行偏好');
+    const memories = new PersonalMemoryStore(pool);
+    await memories.create(alice, { key: '旅行偏好', value: '公园' });
     const memorySuggestion = { action: 'delete' as const, key: '旅行偏好', value: '公园', reason: '明确忘记' };
     const businessResults = [{ tool: 'search_personal_memories', query: { query: '旅行偏好' }, data: { memories: [{ key: '旅行偏好', value: '公园' }] } }];
-    await store.complete(alice, id, claim, { content: '请确认删除。', memorySuggestion, businessResults });
+    await store.complete(alice, id, claim, { content: '已忘记。', memorySuggestion, businessResults });
+    expect(await memories.list(alice)).toEqual([]);
     const reopened = new Pool({ connectionString: url.toString() });
     try {
       const restored = new ConversationStore(reopened);
-      expect((await restored.detail(alice, id)).messages.at(-1)).toMatchObject({ memorySuggestion, businessResults });
-      expect((await restored.archive(alice, id)).items.at(-1)).toMatchObject({ memorySuggestion, businessResults });
+      const expected = { ...memorySuggestion, result: { status: 'applied', operation: 'deleted', message: expect.stringContaining('删除'), previousValue: '公园' } };
+      expect((await restored.detail(alice, id)).messages.at(-1)).toMatchObject({ memorySuggestion: expected, businessResults });
+      expect((await restored.archive(alice, id)).items.at(-1)).toMatchObject({ memorySuggestion: expected, businessResults });
       await expect(restored.detail(bob, id)).rejects.toMatchObject({ status: 404 });
     } finally { await reopened.end(); }
   });
@@ -86,12 +92,12 @@ describe.sequential('durable conversation working state and complete archive', (
     const next = await snapshot(id, '有效重试');
     await complete(id, stale, '迟到的错误回复', { ...next, summary: '不应写入' }, { businessResults: [{ tool: 'flight_search', query: { to: '京都' }, data: ['old'] }] });
     expect((await store.workingState(alice, id))?.state).toEqual(initial);
-    await complete(id, retry, '有效重试', next, { businessResults: [{ tool: 'flight_search', query: { to: '京都' }, data: [{ flight: 'SYNTHETIC-1' }] }], memorySuggestion: { key: '出发地', value: '上海', reason: '等待用户确认' } });
+    await complete(id, retry, '有效重试', next, { businessResults: [{ tool: 'flight_search', query: { to: '京都' }, data: [{ flight: 'SYNTHETIC-1' }] }], memorySuggestion: { key: '出发地', value: '上海', reason: '自动记录偏好' } });
     await complete(id, stale, '晚到再次覆盖', { ...next, summary: '依然不应写入' });
     const restored = await store.workingState(alice, id);
     expect(restored?.state?.summary).toBe(next.summary);
     const last = (await store.detail(alice, id)).messages.at(-1);
-    expect(last).toMatchObject({ content: '有效重试', businessResults: [{ tool: 'flight_search', query: { to: '京都' }, data: [{ flight: 'SYNTHETIC-1' }] }], memorySuggestion: { key: '出发地', value: '上海', reason: '等待用户确认' } });
+    expect(last).toMatchObject({ content: '有效重试', businessResults: [{ tool: 'flight_search', query: { to: '京都' }, data: [{ flight: 'SYNTHETIC-1' }] }], memorySuggestion: { key: '出发地', value: '上海', reason: '自动记录偏好' } });
   });
 
   it('pages all original business messages without duplication and isolates another user', async () => {

@@ -57,7 +57,7 @@ try {
   await current.getByLabel('密码', { exact: true }).fill(account.password);
   await current.getByRole('button', { name: '创建空间', exact: true }).click();
   await current.getByRole('button', { name: '个人记忆', exact: true }).click();
-  await expect(manager(current)).toContainText('只有你确认的信息才会跨对话使用');
+  await expect(manager(current)).toContainText('助手会自动维护个人记忆');
   expect(await memories(current)).toEqual([]);
 
   phase = 'create and reload persistence';

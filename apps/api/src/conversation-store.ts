@@ -8,6 +8,7 @@ import { createNoteSchema, documentSchema, noteActionSchema, textToDocument, Dom
 import type { ConversationReply } from '../../../packages/agent/src/index.ts';
 import { workerExecutionSchema, type WorkerExecution } from '../../../packages/core/src/tasks.ts';
 import { mapNote, NotesStore, proposalInputSchema, transaction } from './store.ts';
+import { applyAutomaticPersonalMemory } from './personal-memory.ts';
 
 export async function migrateConversationMemory(pool: Pool) {
   await pool.query(`
@@ -348,7 +349,8 @@ export class ConversationStore {
         proposalId = randomUUID();
         await client.query('INSERT INTO proposals(id,user_id,note_id,base_revision,title,document,summary) VALUES($1,$2,$3,$4,$5,$6,$7)', [proposalId, userId, source.rows[0].id, proposal.baseRevision, proposal.title, JSON.stringify(proposal.document), proposal.summary]);
       }
-      await client.query("UPDATE agent_messages SET content=$2,status='completed',error=NULL,proposal_id=$3,business_results=$4,memory_suggestion=$5,note_change=$6,attempt=NULL,lease_expires_at=NULL WHERE id=$1", [claim.assistantId, reply.content, proposalId, JSON.stringify(reply.businessResults ?? []), reply.memorySuggestion ? JSON.stringify(reply.memorySuggestion) : null, noteChange ? JSON.stringify(noteChange) : null]);
+      const memorySuggestion = reply.memorySuggestion ? await applyAutomaticPersonalMemory(client, userId, reply.memorySuggestion) : null;
+      await client.query("UPDATE agent_messages SET content=$2,status='completed',error=NULL,proposal_id=$3,business_results=$4,memory_suggestion=$5,note_change=$6,attempt=NULL,lease_expires_at=NULL WHERE id=$1", [claim.assistantId, reply.content, proposalId, JSON.stringify(reply.businessResults ?? []), memorySuggestion ? JSON.stringify(memorySuggestion) : null, noteChange ? JSON.stringify(noteChange) : null]);
       if (workingState) await client.query('INSERT INTO agent_working_checkpoints(conversation_id,state) VALUES($1,$2) ON CONFLICT(conversation_id) DO UPDATE SET state=excluded.state', [id, JSON.stringify(workingState)]);
       await client.query('UPDATE agent_conversations SET updated_at=now() WHERE id=$1', [id]);
       signal?.throwIfAborted();

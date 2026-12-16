@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { Pool, PoolClient } from 'pg';
 import { z } from 'zod';
-import { DomainError } from '../../../packages/core/src/index.ts';
+import { DomainError, type MemorySuggestion, type MemoryUpdateResult } from '../../../packages/core/src/index.ts';
 import { transaction } from './store.ts';
 
 export type PersonalMemory = { id: string; key: string; value: string; revision: number; createdAt: string; updatedAt: string };
@@ -22,6 +22,58 @@ function validateInput(input: MemoryInput) {
 function keyConflict(reason: unknown): never {
   if (reason && typeof reason === 'object' && 'code' in reason && reason.code === '23505') throw new DomainError('MEMORY_KEY_CONFLICT', '已有同名记忆，请编辑现有记忆', 409);
   throw reason;
+}
+
+const updateResult = (status: MemoryUpdateResult['status'], operation: MemoryUpdateResult['operation'], message: string, extra: Partial<MemoryUpdateResult> = {}): MemoryUpdateResult => ({ status, operation, message, ...extra });
+
+/**
+ * Applies one model memory update inside the caller's reply-commit transaction.
+ * Expected business rejections become recorded skipped/unchanged results so the
+ * assistant reply itself is never lost; unexpected database failures propagate
+ * and roll back atomically with the message and checkpoint.
+ */
+export async function applyAutomaticPersonalMemory(client: PoolClient, userId: string, suggestion: MemorySuggestion): Promise<MemorySuggestion> {
+  const action = suggestion.action ?? 'save';
+  const base = { action, key: suggestion.key, value: suggestion.value, reason: suggestion.reason };
+  let parsed: MemoryInput;
+  try {
+    parsed = validateInput({ key: suggestion.key, value: suggestion.value });
+  } catch (reason) {
+    if (reason instanceof DomainError && reason.code === 'MEMORY_SENSITIVE') {
+      return {
+        action,
+        key: '敏感信息',
+        value: '（已拦截，未写入个人记忆）',
+        reason: '涉及密码、访问令牌或密钥的内容不会自动保存',
+        result: updateResult('skipped', 'skipped', '涉及密码、访问令牌或密钥，未自动保存到个人记忆', { code: reason.code }),
+      };
+    }
+    throw reason;
+  }
+  await client.query('SELECT pg_advisory_xact_lock(641928,hashtext($1))', [userId]);
+  const existingResult = await client.query('SELECT * FROM personal_memories WHERE user_id=$1 AND key=$2 FOR UPDATE', [userId, parsed.key]);
+  const existing = existingResult.rows[0] ? mapMemory(existingResult.rows[0]) : null;
+  if (action === 'delete') {
+    if (!existing) return { ...base, result: updateResult('unchanged', 'unchanged', '当前个人记忆中没有这条记忆，未执行删除') };
+    if (existing.value !== parsed.value) {
+      return { ...base, result: updateResult('skipped', 'skipped', '个人记忆内容与请求不一致，未自动删除，请在个人记忆管理中核对', { code: 'MEMORY_CONTENT_CHANGED' }) };
+    }
+    await client.query('DELETE FROM personal_memories WHERE id=$1', [existing.id]);
+    return { ...base, result: updateResult('applied', 'deleted', '已自动从个人记忆删除', { previousValue: existing.value }) };
+  }
+  if (!existing) {
+    const count = await client.query('SELECT count(*)::int AS count FROM personal_memories WHERE user_id=$1', [userId]);
+    if (Number(count.rows[0].count) >= 100) {
+      return { ...base, result: updateResult('skipped', 'skipped', '个人记忆已达 100 条，未自动保存，请在个人记忆管理中整理', { code: 'MEMORY_LIMIT' }) };
+    }
+    await client.query('INSERT INTO personal_memories(id,user_id,key,value) VALUES($1,$2,$3,$4)', [randomUUID(), userId, parsed.key, parsed.value]);
+    return { ...base, result: updateResult('applied', 'created', '已自动保存到个人记忆') };
+  }
+  if (existing.value === parsed.value) {
+    return { ...base, result: updateResult('unchanged', 'unchanged', '这条个人记忆已是最新内容，无需更改') };
+  }
+  await client.query('UPDATE personal_memories SET value=$2,revision=revision+1,updated_at=now() WHERE id=$1', [existing.id, parsed.value]);
+  return { ...base, result: updateResult('applied', 'updated', '已自动更新这条个人记忆', { previousValue: existing.value }) };
 }
 
 export async function migratePersonalMemory(pool: Pool) {

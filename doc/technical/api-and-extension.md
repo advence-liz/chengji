@@ -116,7 +116,7 @@ type RuntimeActivation = {
 | 笔记与目录 | folders、notes、note_versions、assets | 当前正文、版本与私有媒体引用 |
 | 提案 | proposals、selection_proposals | 待确认更改与接受快照 |
 | 会话 | agent_conversations、agent_messages、agent_working_checkpoints | 业务归档与有界工作状态 |
-| 个人记忆 | personal_memories | user/key 唯一、确认事实与偏好 |
+| 个人记忆 | personal_memories | user/key 唯一、持久事实与偏好；自动更新结果随消息保存，可手工管理 |
 | 工作区执行 | agent_turn_options、agent_workspace_receipts | 固定输入授权与幂等操作回执 |
 | 文件库 | library_files、library_file_versions | 元数据、原件 object key、解析文本和历史快照 |
 | 上传/提取 | library_uploads、upload_sessions、upload_parts、extraction_jobs | 上传状态、分片、owner 与租约 |

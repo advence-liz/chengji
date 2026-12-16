@@ -10,7 +10,7 @@
 <path class="line dash" d="M156 114 V95 H430 V113"/><text class="edge" x="293" y="92" text-anchor="middle">应用整理已完成回合</text>
 <g transform="translate(36 114)"><rect class="data" width="240" height="62" rx="9"/><text class="node-title" x="120.0" y="26" text-anchor="middle">业务归档</text><text class="small" x="120.0" y="47" text-anchor="middle">原始消息与业务结果</text></g>
 <g transform="translate(310 114)"><rect class="data" width="240" height="62" rx="9"/><text class="node-title" x="120.0" y="26" text-anchor="middle">工作 checkpoint</text><text class="small" x="120.0" y="47" text-anchor="middle">近期回合 + 滚动摘要</text></g>
-<g transform="translate(584 114)"><rect class="data" width="240" height="62" rx="9"/><text class="node-title" x="120.0" y="26" text-anchor="middle">个人 Store</text><text class="small" x="120.0" y="47" text-anchor="middle">用户管理 / 确认后保存</text></g>
+<g transform="translate(584 114)"><rect class="data" width="240" height="62" rx="9"/><text class="node-title" x="120.0" y="26" text-anchor="middle">个人 Store</text><text class="small" x="120.0" y="47" text-anchor="middle">自动维护 / 用户可管理</text></g>
 <g transform="translate(36 251)"><rect class="ui" width="240" height="62" rx="9"/><text class="node-title" x="120.0" y="26" text-anchor="middle">客户端历史与归档</text><text class="small" x="120.0" y="47" text-anchor="middle">分页查看</text></g>
 <g transform="translate(310 251)"><rect class="service" width="514" height="62" rx="9"/><text class="node-title" x="257.0" y="26" text-anchor="middle">笔记 Agent 的当轮上下文</text><text class="small" x="257.0" y="47" text-anchor="middle">有限历史与工作进度；按需查询同一用户的个人记忆</text></g>
 <text class="small" x="32" y="378">记忆命中也会作为业务结果入档；删除 Store 条目不会清除历史副本。</text></svg>
