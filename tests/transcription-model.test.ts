@@ -37,7 +37,7 @@ describe('offline transcription model preparation and verification', () => {
 });
 
 const preparedModel = process.env.AI_NOTES_WHISPER_MODEL_DIR ?? resolve('.data/whisper-model');
-it.runIf(existsSync(join(preparedModel, 'manifest.json')))('decodes WAV silence with the built-in decoder even when ffmpeg is unavailable', async () => {
+it.runIf(existsSync(join(preparedModel, 'manifest.json')))('decodes WAV silence and runs non-silent native inference with the built-in decoder even when ffmpeg is unavailable', async () => {
   const folder = await directory();
   const file = join(folder, 'silence.wav');
   const buffer = Buffer.alloc(16044);
@@ -46,10 +46,21 @@ it.runIf(existsSync(join(preparedModel, 'manifest.json')))('decodes WAV silence 
   buffer.writeUInt32LE(16000, 24); buffer.writeUInt32LE(32000, 28); buffer.writeUInt16LE(2, 32); buffer.writeUInt16LE(16, 34);
   buffer.write('data', 36); buffer.writeUInt32LE(16000, 40);
   await writeFile(file, buffer);
+  const toneFile = join(folder, 'tone.wav');
+  const frames = 16000;
+  const tone = Buffer.alloc(44 + frames * 2);
+  tone.write('RIFF'); tone.writeUInt32LE(tone.length - 8, 4); tone.write('WAVEfmt ', 8);
+  tone.writeUInt32LE(16, 16); tone.writeUInt16LE(1, 20); tone.writeUInt16LE(1, 22);
+  tone.writeUInt32LE(16000, 24); tone.writeUInt32LE(32000, 28); tone.writeUInt16LE(2, 32); tone.writeUInt16LE(16, 34);
+  tone.write('data', 36); tone.writeUInt32LE(frames * 2, 40);
+  for (let index = 0; index < frames; index += 1) tone.writeInt16LE(Math.round(Math.sin(2 * Math.PI * 440 * index / 16000) * 0.3 * 32767), 44 + index * 2);
+  await writeFile(toneFile, tone);
   const transcriber = createLocalAudioTranscriber({ modelDirectory: preparedModel, ffmpegPath: join(folder, 'missing-ffmpeg') });
   try {
     await expect(transcriber.transcribe({ path: file, mime: 'audio/wav', name: 'silence.wav' }, AbortSignal.timeout(120_000))).resolves.toBe('');
+    const inferred = await transcriber.transcribe({ path: toneFile, mime: 'audio/wav', name: 'tone.wav' }, AbortSignal.timeout(180_000));
+    expect(inferred.length).toBeGreaterThan(0);
   } finally {
     await transcriber.close();
   }
-}, 180_000);
+}, 300_000);
