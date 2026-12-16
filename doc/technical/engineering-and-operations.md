@@ -97,9 +97,13 @@ flowchart TB
 
 缺少材料时的 skip 必须报告，不以关键词结果或桩替代真实模型。离线 ONNX 推理不调用付费 API；Node、Electron 和各平台 native runtime 的打包与生命周期仍需分别验证。
 
-## 本地自动转写需要离线模型和 ffmpeg
+## 本地自动转写：桌面随包模型，Web/API 可配合 ffmpeg
 
-`pnpm exec tsx scripts/prepare-transcription-model.ts` 把固定修订、MIT 许可证与 SHA-256 校验的公开 Whisper small 量化模型准备到 `.data/whisper-model`（约 242 MB，较 base 模型在中文短语音上识别更完整，但 CPU 推理更慢；旧目录需显式 `--replace` 才会在校验新模型后替换）；`pnpm dev` 默认读取该目录，其他运行方式可设 `AI_NOTES_WHISPER_MODEL_DIR`。API 使用主机 `ffmpeg` 把附件解码为 16 kHz 单声道 PCM（可用 `AI_NOTES_FFMPEG_PATH` 覆盖），再在独立子进程中进行 CPU 推理并把繁体结果转为简体；缺失或损坏模型会返回明确的 503，录音保留且不生成文字。模型与音频均不出本机，不调用付费 API。`POST /api/assets/:id/transcription` 转写已保存的笔记录音附件，编辑器在每段录音节点旁提供可重复触发的转写按钮并原位替换紧邻的转写段落；`POST /api/transcription` 供编辑器 **语音输入** 和 AI 助手聊天输入框直接上传临时音频并返回文字，临时文件在请求结束后删除且不写入附件表。此环节暂未打包进 Desktop 安装包和 Mobile 应用；Docker 镜像已安装 ffmpeg，需自行把已校验模型放入数据卷的 `whisper-model` 目录或挂载后设置目录。
+`pnpm exec tsx scripts/prepare-transcription-model.ts` 把固定修订、MIT 许可证与 SHA-256 校验的公开 Whisper small 量化模型准备到 `.data/whisper-model`（约 242 MB，较 base 模型在中文短语音上识别更完整，但 CPU 推理更慢；旧目录需显式 `--replace` 才会在校验新模型后替换）；`pnpm dev` 默认读取该目录，其他运行方式可设 `AI_NOTES_WHISPER_MODEL_DIR`。桌面构建与打包会自动准备并把模型、`transcription-worker.mjs` 和独立推理依赖放入 `resources/whisper-model` 与 `resources/licenses/`，asar 打包时模型解包到物理目录并把 `AI_NOTES_WHISPER_MODEL_DIR` 指向该目录；界面在浏览器/Electron 内用 Web Audio 把录音解码、下混为 16 kHz 单声道 WAV 后提交，临时 WAV 由内置纯 JavaScript WAV 解码器直接转成 PCM，因此桌面版不需要系统 `ffmpeg`。
+
+Web/API 直接调用转写接口上传非 WAV 音频时仍使用服务端 `ffmpeg` 解码为 16 kHz 单声道 PCM（可用 `AI_NOTES_FFMPEG_PATH` 覆盖）；WAV 直接走内置解码器。推理在独立子进程中进行 CPU 计算并把繁体结果转为简体；缺失或损坏模型会返回明确的 503 `TRANSCRIPTION_MODEL_UNAVAILABLE`，录音保留且不生成文字。模型与音频均不出本机，不调用付费 API。`POST /api/assets/:id/transcription` 默认转写已保存的笔记录音附件，也可携带浏览器准备好的 WAV multipart（原附件保持不变），编辑器在每段录音节点旁提供可重复触发的转写按钮并原位替换紧邻的转写段落；`POST /api/transcription` 供编辑器 **语音输入** 和 AI 助手聊天输入框直接上传临时 WAV 并返回文字，临时文件在请求结束后删除且不写入附件表。手机端目前仍未接入自动转写；Docker 镜像已安装 ffmpeg，需自行把已校验模型放入数据卷的 `whisper-model` 目录或挂载后设置目录。
+
+录制来源：Web 编辑器经浏览器 `getDisplayMedia` 获取标签页音频；桌面版为受信渲染进程注册 `setDisplayMediaRequestHandler`，macOS 15+ 使用系统选择器，Windows 经 screen 捕获配合 `loopback` 录制系统音频，其他平台或系统不支持时只返回视频，界面会明确提示未获得系统声音而不会伪造录音。硬件采集与系统授权弹窗仍需在真实桌面环境验收。
 
 ## 分发包包含业务运行时，不包含用户资源
 

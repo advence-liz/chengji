@@ -1,7 +1,9 @@
 import { spawn } from 'node:child_process';
+import { open, readFile } from 'node:fs/promises';
 import { basename, dirname, sep } from 'node:path';
 import { pipeline, env } from '@huggingface/transformers';
 import * as OpenCC from 'opencc-js';
+import { decodeWavToFloat32 } from './audio-decoding.mjs';
 
 const [modelDirectory, ffmpegPath = 'ffmpeg', language = 'zh'] = process.argv.slice(2);
 if (typeof modelDirectory !== 'string' || !modelDirectory || typeof process.send !== 'function') throw new Error('Transcription execution requires a trusted child-process launch');
@@ -24,7 +26,7 @@ const converter = OpenCC.Converter({ from: 't', to: 'cn' });
 
 const codedError = code => Object.assign(new Error(code), { code });
 
-function decode(filePath) {
+function decodeWithFfmpeg(filePath) {
   return new Promise((resolve, reject) => {
     const child = spawn(ffmpegPath, ['-v', 'error', '-nostdin', '-i', filePath, '-vn', '-ac', '1', '-ar', String(SAMPLE_RATE), '-f', 's16le', 'pipe:1'], { stdio: ['ignore', 'pipe', 'pipe'] });
     const chunks = [];
@@ -65,6 +67,37 @@ function toAudio(buffer) {
   return { audio, rms: audio.length ? Math.sqrt(sum / audio.length) : 0 };
 }
 
+async function hasWavHeader(filePath) {
+  let handle;
+  try {
+    handle = await open(filePath, 'r');
+    const header = Buffer.alloc(12);
+    const { bytesRead } = await handle.read(header, 0, 12, 0);
+    return bytesRead === 12 && header.toString('ascii', 0, 4) === 'RIFF' && header.toString('ascii', 8, 12) === 'WAVE';
+  } catch {
+    throw codedError('AUDIO');
+  } finally {
+    await handle?.close().catch(() => undefined);
+  }
+}
+
+async function decode(filePath) {
+  if (await hasWavHeader(filePath)) {
+    let bytes;
+    try {
+      bytes = await readFile(filePath);
+      const audio = decodeWavToFloat32(bytes);
+      let sum = 0;
+      for (const value of audio) sum += value * value;
+      return { audio, rms: audio.length ? Math.sqrt(sum / audio.length) : 0 };
+    } catch (error) {
+      if (error?.code === 'TOO_LONG') throw codedError('TOO_LONG');
+      if (error?.code !== 'UNSUPPORTED_WAV') throw codedError('AUDIO');
+    }
+  }
+  return toAudio(await decodeWithFfmpeg(filePath));
+}
+
 let transcriber;
 async function loadTranscriber() {
   if (!transcriber) {
@@ -86,9 +119,8 @@ async function receive({ id, path: filePath }) {
     return;
   }
   try {
-    const pcm = await decode(filePath);
-    if (!pcm.length) { send({ id, text: '' }); return; }
-    const { audio, rms } = toAudio(pcm);
+    const { audio, rms } = await decode(filePath);
+    if (!audio.length) { send({ id, text: '' }); return; }
     if (audio.length < SAMPLE_RATE * 0.2 || rms < 0.002) { send({ id, text: '' }); return; }
     const output = await model(audio, { language, task: 'transcribe', chunk_length_s: 30, stride_length_s: 5 });
     const raw = typeof output?.text === 'string' ? output.text.trim() : '';

@@ -12,7 +12,7 @@ concurrency:
 jobs:
   windows:
     runs-on: windows-2025
-    timeout-minutes: 20
+    timeout-minutes: 30
     env:
       AI_NOTES_ENABLE_MODEL: "0"
       LANGSMITH_TRACING: "false"

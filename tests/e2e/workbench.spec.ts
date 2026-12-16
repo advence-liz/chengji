@@ -141,6 +141,34 @@ test('audio upload is transcribed automatically and the transcript persists afte
   await expect(page.locator('.note-audio-block').getByRole('button', { name: '重新转写', exact: true })).toBeVisible();
 });
 
+test('browser prepares uploaded audio as 16 kHz mono WAV before requesting transcription', async ({ page }) => {
+  await register(page);
+  await page.getByRole('button', { name: '新建空白笔记', exact: true }).click();
+  await expect(page.getByRole('button', { name: '插入图片', exact: true })).toBeEnabled();
+  let captured: { contentType: string; body: Buffer } | undefined;
+  await page.route('**/api/assets/*/transcription', async route => {
+    const request = route.request();
+    captured = { contentType: request.headers()['content-type'] ?? '', body: request.postDataBuffer() ?? Buffer.alloc(0) };
+    await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ text: '已解码', model: 'test' }) });
+  });
+  await page.getByLabel('选择录音', { exact: true }).setInputFiles({ name: 'tone.wav', mimeType: 'audio/wav', buffer: wave() });
+  await expect(page.locator('.note-prose audio')).toBeVisible();
+  await expect(page.getByRole('textbox', { name: '笔记正文' })).toContainText('转写：已解码');
+  expect(captured?.contentType).toContain('multipart/form-data');
+  const multipart = captured!.body;
+  expect(multipart.toString('latin1')).toContain('filename="transcription.wav"');
+  expect(multipart.toString('latin1')).toContain('Content-Type: audio/wav');
+  const start = multipart.indexOf(Buffer.from('RIFF'));
+  expect(start).toBeGreaterThanOrEqual(0);
+  const wav = multipart.subarray(start);
+  expect(wav.subarray(0, 4).toString('ascii')).toBe('RIFF');
+  expect(wav.subarray(8, 12).toString('ascii')).toBe('WAVE');
+  expect(wav.readUInt16LE(20)).toBe(1);
+  expect(wav.readUInt16LE(22)).toBe(1);
+  expect(wav.readUInt32LE(24)).toBe(16000);
+  expect(wav.readUInt16LE(34)).toBe(16);
+});
+
 test('audio stays saved without fabricated text when automatic transcription is unavailable', async ({ page }) => {
   await register(page);
   await page.getByRole('button', { name: '新建空白笔记', exact: true }).click();

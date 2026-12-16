@@ -54,7 +54,7 @@ Useful entry points:
 - `pnpm verify`: full non-paid verification gate.
 - `pnpm docs:dev`: preview this documentation locally.
 
-Offline audio transcription in Web/API requires `ffmpeg` and the prepared Whisper model (`pnpm exec tsx scripts/prepare-transcription-model.ts`). The desktop preview currently does not bundle the transcription model worker or `ffmpeg`. See `doc/development.md` in the repository for details.
+Packaged Desktop bundles the checksum-verified offline Whisper model and transcription worker; recordings are decoded to 16 kHz mono WAV inside the app, so `ffmpeg` is not required. Web/API deployments can prepare the same model with `pnpm exec tsx scripts/prepare-transcription-model.ts`; their server uses `ffmpeg` for non-WAV direct API uploads. See `doc/development.md` in the repository for details.
 
 ## Continue reading
 

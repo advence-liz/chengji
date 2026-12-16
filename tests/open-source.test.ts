@@ -26,6 +26,20 @@ describe('public open-source repository', () => {
     expect(read('THIRD_PARTY_NOTICES.md')).toMatch(/MiniLM/);
   });
 
+  it('documents bundled offline transcription and honest desktop screen/system-audio boundaries', () => {
+    const readme = read('README.md');
+    expect(readme).toContain('桌面版随包内置');
+    expect(readme).toContain('Whisper');
+    expect(readme).toContain('录制系统声音');
+    expect(readme).not.toContain('尚未随包提供转写模型');
+    const english = read('README.en.md');
+    expect(english).toMatch(/bundled offline Whisper|bundles the checksum-verified|bundled .*Whisper/i);
+    expect(english).not.toMatch(/does not currently bundle the transcription/i);
+    const notices = read('THIRD_PARTY_NOTICES.md');
+    expect(notices).toMatch(/Bundled with the desktop offline transcription runtime/);
+    expect(notices).not.toMatch(/not bundled in the desktop package/);
+  });
+
   it('presents public documentation, download and contributing entry points without private-repository wording', () => {
     const readme = read('README.md');
     expect(readme).toContain('# 澄记 Chengji');

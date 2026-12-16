@@ -33,7 +33,7 @@
 
 ### Windows x64 使用独立开发包
 
-在 **Actions → Windows x64 desktop package** 选择成功运行，下载前缀为 `chengji-desktop-windows-x64-` 的产物。解压内层 `Chengji-windows-x64.zip` 后打开其中的 `Chengji.exe`。这是开发预览包，不是正式安装器；实际窗口、媒体持久化与迁移的 CI 验收不代表签名、系统凭据或物理音频设备全链路均已验证。
+在 **Actions → Windows x64 desktop package** 选择成功运行，下载前缀为 `chengji-desktop-windows-x64-` 的产物。解压内层 `Chengji-windows-x64.zip` 后打开其中的 `Chengji.exe`。这是开发预览包，不是正式安装器；实际窗口、媒体持久化、离线转写与迁移的 CI 验收不代表签名、系统凭据或物理音频设备全链路均已验证。
 
 > 应用尚未完成 Apple 签名与公证。系统可能阻止打开；请保留安全提示并反馈，不要为了体验关闭系统安全保护。存在打包工作流不代表当前已产生可安装包。
 

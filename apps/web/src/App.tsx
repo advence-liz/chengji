@@ -8,6 +8,7 @@ import { SelectionEditing } from './selection-editor';
 import { captureSelection, persistedAnchors, type SelectionSnapshot, type SelectionProposal } from './selection-editing';
 import { Assistant } from './assistant';
 import { mediaMimeKind, safeAssetUrl, SaveQueue, type SaveState } from './save-queue';
+import { prepareTranscriptionAudio } from './transcription-audio';
 import { createAuthClient } from 'better-auth/client';
 import { electronProxyClient } from '@better-auth/electron/proxy';
 import { DesktopSettings } from './desktop-settings';
@@ -420,7 +421,9 @@ function Workspace({ user, localMode, onLogout }: { user: User; localMode: boole
       if (kind === 'audio') {
         setTranscribing(true);
         try {
-          const transcription = await request<{ text: string; model: string }>(`/api/assets/${asset.id}/transcription`, { method: 'POST' });
+          const prepared = await prepareTranscriptionAudio(file);
+          const form = new FormData(); form.append('file', prepared);
+          const transcription = await request<{ text: string; model: string }>(`/api/assets/${asset.id}/transcription`, { method: 'POST', body: form });
           const text = transcription.text.trim();
           if (!text) { setError('未识别到语音内容，录音已保留。'); return; }
           if (activeIdRef.current !== noteId) throw new Error('笔记已经切换，转写结果未插入。');
@@ -447,7 +450,11 @@ function Workspace({ user, localMode, onLogout }: { user: User; localMode: boole
     setBusy(true); setTranscribing(true); setError('');
     update({ busy: true, status: '正在转写…' });
     try {
-      const transcription = await request<{ text: string; model: string }>(`/api/assets/${src.slice('/api/assets/'.length)}/transcription`, { method: 'POST' });
+      const response = await fetch(src, { credentials: 'same-origin' });
+      if (!response.ok) throw new Error(`读取录音失败（${response.status}），请稍后重试。`);
+      const prepared = await prepareTranscriptionAudio(await response.blob());
+      const form = new FormData(); form.append('file', prepared);
+      const transcription = await request<{ text: string; model: string }>(`/api/assets/${src.slice('/api/assets/'.length)}/transcription`, { method: 'POST', body: form });
       const text = transcription.text.trim();
       if (!text) {
         update({ busy: false, status: '未识别到语音内容' });
@@ -491,7 +498,8 @@ function Workspace({ user, localMode, onLogout }: { user: User; localMode: boole
     if (!editor || !noteId) { setRecorded(file); setError('当前没有打开的笔记，语音输入录音尚未保存。'); return; }
     setBusy(true); setTranscribing(true);
     try {
-      const form = new FormData(); form.append('file', file);
+      const prepared = await prepareTranscriptionAudio(file);
+      const form = new FormData(); form.append('file', prepared);
       const transcription = await request<{ text: string; model: string }>('/api/transcription', { method: 'POST', body: form });
       const text = transcription.text.trim();
       if (!text) { setError('未识别到语音内容，未插入文字。'); return; }
@@ -509,11 +517,11 @@ function Workspace({ user, localMode, onLogout }: { user: User; localMode: boole
     try {
       let capture: MediaStream;
       if (source === 'tab') {
-        if (!navigator.mediaDevices?.getDisplayMedia || typeof MediaRecorder === 'undefined') throw new Error('当前环境不支持录制标签页声音，仍可上传已有录音文件。');
+        if (!navigator.mediaDevices?.getDisplayMedia || typeof MediaRecorder === 'undefined') throw new Error(localMode ? '当前环境不支持录制屏幕或系统声音，仍可上传已有录音文件。' : '当前环境不支持录制标签页声音，仍可上传已有录音文件。');
         capture = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: true });
         if (!capture.getAudioTracks().length) {
           capture.getTracks().forEach((track) => track.stop());
-          throw new Error('未获得标签页音频。请在共享弹窗中选择“此浏览器标签页”，并勾选共享标签页音频。');
+          throw new Error(localMode ? '未获得系统声音。请选择屏幕或窗口并允许共享音频（Windows 支持系统声音回环；macOS 需要系统共享选择器支持的版本）。' : '未获得标签页音频。请在共享弹窗中选择“此浏览器标签页”，并勾选共享标签页音频。');
         }
       } else {
         if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') throw new Error('当前环境不支持麦克风录制，仍可上传已有录音文件。');
@@ -542,7 +550,9 @@ function Workspace({ user, localMode, onLogout }: { user: User; localMode: boole
     } catch (reason) {
       streamRef.current?.getTracks().forEach((track) => track.stop()); streamRef.current = null;
       const message = source === 'tab'
-        ? '未授予标签页或屏幕音频共享权限。请在弹窗中选择“此浏览器标签页”，并勾选共享标签页音频；也可以直接上传录音文件。'
+        ? localMode
+          ? '未授予屏幕或系统音频共享权限。请在系统弹窗中选择来源并允许共享音频；也可以直接上传录音文件。'
+          : '未授予标签页或屏幕音频共享权限。请在弹窗中选择“此浏览器标签页”，并勾选共享标签页音频；也可以直接上传录音文件。'
         : '未取得麦克风权限。可以在系统设置中允许，或直接上传录音文件。';
       setError(reason instanceof DOMException && reason.name === 'NotAllowedError' ? message : errorMessage(reason));
     } finally { setBusy(false); }
@@ -653,7 +663,7 @@ function Workspace({ user, localMode, onLogout }: { user: User; localMode: boole
           <NoteEditor key={`${active.id}:${editorEpoch}`} document={active.document} disabled={blocked} onChange={(document) => changed({ document })} onReady={onEditorReady} onTranscribeAudio={({ src, position, update }) => void transcribeAudioNode(src, position, update)} voiceInput={active.deletedAt ? undefined : { active: recordingMode === 'dictation', disabled: busy || Boolean(recorded) || (recording && recordingMode !== 'dictation'), seconds: recordingSeconds, onToggle: () => { if (recordingMode === 'dictation') recorderRef.current?.stop(); else void startRecording('dictation'); } }} />
           {!active.deletedAt && <button type="button" className="text-button" disabled={busy || recording || Boolean(recorded)} onMouseDown={event => event.preventDefault()} onClick={() => void startSelectionEdit()}><Sparkles size={15} />局部编辑所选内容块</button>}
           {selectionSnapshot?.noteId === active.id && !active.deletedAt && <SelectionEditing key={`${selectionSnapshot.noteId}:${selectionSnapshot.baseRevision}:${JSON.stringify(selectionSnapshot.anchors.map(anchor => anchor.path))}`} snapshot={selectionSnapshot} onGenerate={generateSelection} onAccept={acceptSelection} onClose={() => setSelectionSnapshot(null)} />}
-          {!active.deletedAt && <div className="insert-toolbar"><button className="text-button" disabled={busy || recording} onClick={() => imageInput.current?.click()}><ImagePlus size={16} />插入图片</button><button className="text-button" disabled={busy || recording} onClick={() => audioInput.current?.click()}><Upload size={16} />上传录音</button><button className={recordingMode === 'attachment' && recordingSource === 'microphone' ? 'text-button recording' : 'text-button'} disabled={busy || Boolean(recorded) || (recording && !(recordingMode === 'attachment' && recordingSource === 'microphone'))} onClick={() => recordingMode === 'attachment' && recordingSource === 'microphone' ? recorderRef.current?.stop() : void startRecording('attachment', 'microphone')}>{recordingMode === 'attachment' && recordingSource === 'microphone' ? <Square size={14} fill="currentColor" /> : <Mic size={16} />}{recordingMode === 'attachment' && recordingSource === 'microphone' ? `结束录音 ${Math.floor(recordingSeconds / 60)}:${String(recordingSeconds % 60).padStart(2, '0')}` : '开始录音'}</button><button title="在浏览器弹窗中选择另一个标签页，并勾选共享标签页音频" className={recordingMode === 'attachment' && recordingSource === 'tab' ? 'text-button recording' : 'text-button'} disabled={busy || Boolean(recorded) || (recording && !(recordingMode === 'attachment' && recordingSource === 'tab'))} onClick={() => recordingMode === 'attachment' && recordingSource === 'tab' ? recorderRef.current?.stop() : void startRecording('attachment', 'tab')}>{recordingMode === 'attachment' && recordingSource === 'tab' ? <Square size={14} fill="currentColor" /> : <Monitor size={16} />}{recordingMode === 'attachment' && recordingSource === 'tab' ? `结束录音 ${Math.floor(recordingSeconds / 60)}:${String(recordingSeconds % 60).padStart(2, '0')}` : '录制标签页声音'}</button>{busy && <span className="muted"><Loader2 size={14} className="spin" />{transcribing ? '正在转写录音…' : '正在处理…'}</span>}</div>}
+          {!active.deletedAt && <div className="insert-toolbar"><button className="text-button" disabled={busy || recording} onClick={() => imageInput.current?.click()}><ImagePlus size={16} />插入图片</button><button className="text-button" disabled={busy || recording} onClick={() => audioInput.current?.click()}><Upload size={16} />上传录音</button><button className={recordingMode === 'attachment' && recordingSource === 'microphone' ? 'text-button recording' : 'text-button'} disabled={busy || Boolean(recorded) || (recording && !(recordingMode === 'attachment' && recordingSource === 'microphone'))} onClick={() => recordingMode === 'attachment' && recordingSource === 'microphone' ? recorderRef.current?.stop() : void startRecording('attachment', 'microphone')}>{recordingMode === 'attachment' && recordingSource === 'microphone' ? <Square size={14} fill="currentColor" /> : <Mic size={16} />}{recordingMode === 'attachment' && recordingSource === 'microphone' ? `结束录音 ${Math.floor(recordingSeconds / 60)}:${String(recordingSeconds % 60).padStart(2, '0')}` : '开始录音'}</button><button title={localMode ? '选择屏幕或窗口；Windows 可录制系统声音，macOS 15+ 使用系统选择器' : '在浏览器弹窗中选择另一个标签页，并勾选共享标签页音频'} className={recordingMode === 'attachment' && recordingSource === 'tab' ? 'text-button recording' : 'text-button'} disabled={busy || Boolean(recorded) || (recording && !(recordingMode === 'attachment' && recordingSource === 'tab'))} onClick={() => recordingMode === 'attachment' && recordingSource === 'tab' ? recorderRef.current?.stop() : void startRecording('attachment', 'tab')}>{recordingMode === 'attachment' && recordingSource === 'tab' ? <Square size={14} fill="currentColor" /> : <Monitor size={16} />}{recordingMode === 'attachment' && recordingSource === 'tab' ? `结束录音 ${Math.floor(recordingSeconds / 60)}:${String(recordingSeconds % 60).padStart(2, '0')}` : localMode ? '录制系统声音' : '录制标签页声音'}</button>{busy && <span className="muted"><Loader2 size={14} className="spin" />{transcribing ? '正在转写录音…' : '正在处理…'}</span>}</div>}
           {recorded && <div className="recording-draft"><div><Mic size={18} /><span>录音已停止，尚未上传</span><small>{(recorded.size / 1024).toFixed(0)} KB</small></div><button className="secondary-button" disabled={busy} onClick={() => void attach(recorded)}>保存到笔记</button><button className="text-button" disabled={busy} onClick={() => setRecorded(null)}>放弃</button></div>}
         </article><div className="document-bottom"><span>内容会自动保存到你的个人空间。</span><button className="text-button" disabled={busy} onClick={() => importInput.current?.click()}>导入笔记 JSON</button></div></div>
       </>}

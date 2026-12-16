@@ -77,8 +77,9 @@ try {
 
   await navigate('technical/agent-runtime.html');
   await page.locator('.vp-doc svg').first().waitFor({ timeout:30000 });
-  const delegationDiagram = await page.locator('.vp-doc svg').first().textContent();
-  assert.ok(delegationDiagram?.includes('Master') && delegationDiagram.includes('Worker'), 'Master/Worker diagram must render actual nodes');
+  await page.waitForFunction(() => [...document.querySelectorAll('.vp-doc svg')].some(svg => (svg.textContent ?? '').includes('Master') && (svg.textContent ?? '').includes('Worker')), undefined, { timeout:30000 });
+  const delegationDiagram = await page.evaluate(() => [...document.querySelectorAll('.vp-doc svg')].map(svg => svg.textContent ?? '').find(text => text.includes('Master') && text.includes('Worker')) ?? '');
+  assert.ok(delegationDiagram.includes('Master') && delegationDiagram.includes('Worker'), 'Master/Worker diagram must render actual nodes');
   assert.ok(await page.locator('.vp-doc').innerText().then(text => text.includes('最多两个 Worker 并行')));
   checks.push('rendered-master-worker-delegation');
 

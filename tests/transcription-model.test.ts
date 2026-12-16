@@ -1,10 +1,11 @@
 import { execFile } from 'node:child_process';
+import { existsSync } from 'node:fs';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { promisify } from 'node:util';
 import { afterEach, describe, expect, it } from 'vitest';
-import { transcriptionModel, transcriptionModelFiles, verifyTranscriptionModel } from '../apps/api/src/transcription.ts';
+import { createLocalAudioTranscriber, transcriptionModel, transcriptionModelFiles, verifyTranscriptionModel } from '../apps/api/src/transcription.ts';
 
 const directories: string[] = [];
 async function directory() {
@@ -34,3 +35,21 @@ describe('offline transcription model preparation and verification', () => {
     expect(await readFile(join(target, 'LICENSE'), 'utf8')).toBe('retain existing bytes');
   });
 });
+
+const preparedModel = process.env.AI_NOTES_WHISPER_MODEL_DIR ?? resolve('.data/whisper-model');
+it.runIf(existsSync(join(preparedModel, 'manifest.json')))('decodes WAV silence with the built-in decoder even when ffmpeg is unavailable', async () => {
+  const folder = await directory();
+  const file = join(folder, 'silence.wav');
+  const buffer = Buffer.alloc(16044);
+  buffer.write('RIFF'); buffer.writeUInt32LE(buffer.length - 8, 4); buffer.write('WAVEfmt ', 8);
+  buffer.writeUInt32LE(16, 16); buffer.writeUInt16LE(1, 20); buffer.writeUInt16LE(1, 22);
+  buffer.writeUInt32LE(16000, 24); buffer.writeUInt32LE(32000, 28); buffer.writeUInt16LE(2, 32); buffer.writeUInt16LE(16, 34);
+  buffer.write('data', 36); buffer.writeUInt32LE(16000, 40);
+  await writeFile(file, buffer);
+  const transcriber = createLocalAudioTranscriber({ modelDirectory: preparedModel, ffmpegPath: join(folder, 'missing-ffmpeg') });
+  try {
+    await expect(transcriber.transcribe({ path: file, mime: 'audio/wav', name: 'silence.wav' }, AbortSignal.timeout(120_000))).resolves.toBe('');
+  } finally {
+    await transcriber.close();
+  }
+}, 180_000);

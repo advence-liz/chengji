@@ -18,6 +18,7 @@ import { AgentStreamReply } from './stream-reply';
 import { SafeMarkdown } from './markdown';
 import { ScheduleVerificationCard } from './schedule-verification';
 import type { BackgroundTask } from '../../../packages/core/src/tasks';
+import { prepareTranscriptionAudio } from './transcription-audio';
 
 type Context = { id: string; title: string } | null;
 type Props = {
@@ -251,7 +252,8 @@ export function Assistant({ active, blocked, onClose, beforeSend, onNoteChange, 
     const target = voiceTarget.current;
     setVoiceTranscribing(true);
     try {
-      const form = new FormData(); form.append('file', file);
+      const prepared = await prepareTranscriptionAudio(file);
+      const form = new FormData(); form.append('file', prepared);
       const transcription = await request<{ text: string; model: string }>('/api/transcription', { method: 'POST', body: form });
       const text = transcription.text.trim();
       if (!text) { setError('未识别到语音内容，未写入输入框。'); return; }

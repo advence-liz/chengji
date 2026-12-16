@@ -41,7 +41,7 @@ features:
 | Library originals | Uploaded files, versions, extracted text and indexes | Saved original does not guarantee successful extraction |
 | Authorized disk files | Explicitly selected directory; preview, confirm and restore | No automatic whole-disk import or silent model overwrite |
 
-- **Desktop**: local database and bundled interface; no server, Docker or login required in the default mode.
+- **Desktop**: local database, bundled interface and offline semantic search/Whisper transcription; no server, Docker, login or host `ffmpeg` required in the default mode.
 - **Web**: browser workspace backed by a same-origin API and server database.
 - **Mobile**: native client connecting to a server address you choose.
 - **CLI**: original-file tools for authorized directories, not a full note client.

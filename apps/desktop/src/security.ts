@@ -71,3 +71,19 @@ export function resolveBundledAsset(root: string, encodedPath: string): string {
   if (resolved !== root && !resolved.startsWith(`${path.resolve(root)}${path.sep}`)) throw new Error('资源路径越界');
   return resolved;
 }
+
+export function displayMediaRequestAllowed(input: { securityOrigin: string; frameUrl: string | null; videoRequested: boolean; audioRequested: boolean; userGesture: boolean }, serviceOrigin?: string): boolean {
+  if (!input.videoRequested || !input.userGesture || !input.frameUrl) return false;
+  const trusted = (value: string) => {
+    if (!trustedRenderer(value, serviceOrigin)) return false;
+    if (!serviceOrigin) return true;
+    try { return new URL(value).origin === desktopServiceUrl(serviceOrigin); } catch { return false; }
+  };
+  return trusted(input.securityOrigin) && trusted(input.frameUrl);
+}
+
+export function displayMediaStreams(request: { videoRequested: boolean; audioRequested: boolean }, source: unknown, platform = process.platform): { video?: unknown; audio?: 'loopback' } {
+  if (!request.videoRequested) return {};
+  if (!request.audioRequested || platform !== 'win32') return { video: source };
+  return { video: source, audio: 'loopback' };
+}

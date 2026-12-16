@@ -26,7 +26,7 @@ pnpm run doctor
 | CLI 原文件工具 | `pnpm cli --help` | 读取、提案、确认、拒绝、恢复，不是完整笔记管理 CLI |
 | 原生客户端 | `pnpm --dir apps/mobile android` / `pnpm --dir apps/mobile ios` | 构建原生开发客户端，需要平台 SDK、设备与可访问的 API |
 
-本地录音自动转写还需要 `ffmpeg` 与离线模型：先运行 `pnpm exec tsx scripts/prepare-transcription-model.ts` 准备到 `.data/whisper-model`（默认固定公开 Whisper small 量化模型约 242 MB 与许可证、校验大小和 SHA-256；已有正确目录会复用，已有旧模型或错误目录默认不覆盖，升级时显式加 `--replace`，新模型校验完成后才替换），`pnpm dev` 会自动使用该目录；也可用 `AI_NOTES_WHISPER_MODEL_DIR` 指定其他已校验目录，`AI_NOTES_FFMPEG_PATH` 指定 ffmpeg 路径，`AI_NOTES_WHISPER_LANGUAGE` 指定识别语言（默认 `zh`）。模型准备只下载公开模型资产，转写不发送个人音频，也不调用付费接口。
+本地录音自动转写使用固定公开 Whisper small 量化离线模型（约 242 MB 与许可证，校验大小和 SHA-256）。`pnpm exec tsx scripts/prepare-transcription-model.ts` 会准备到 `.data/whisper-model`（已有正确目录会复用，已有旧模型或错误目录默认不覆盖，升级时显式加 `--replace`，新模型校验完成后才替换）；`pnpm dev` 自动使用该目录，也可用 `AI_NOTES_WHISPER_MODEL_DIR` 指定其他已校验目录，`AI_NOTES_FFMPEG_PATH` 指定 ffmpeg 路径，`AI_NOTES_WHISPER_LANGUAGE` 指定识别语言（默认 `zh`）。桌面开发与打包（`pnpm desktop`、`pnpm desktop:package`）会自动准备并把该模型与转写进程打包进应用，应用内把录音解码为 16 kHz 单声道 WAV，不需要系统 `ffmpeg`；Web/API 直接上传非 WAV 音频时由服务端 `ffmpeg` 解码。模型准备只下载公开模型资产，转写不发送个人音频，也不调用付费接口。
 
 开发启动可能继承终端模型配置；合成测试使用独立环境，关闭付费模型和 tracing。密钥只通过进程环境或桌面系统钥匙串使用，不写入 `.env`、脚本、报告或 Git。不要停止其他验收窗口、覆盖 profile 或删除保留的数据卷。
 

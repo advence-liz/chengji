@@ -116,6 +116,39 @@ describe('automatic audio transcription API', () => {
     expect(after.rows[0].count).toBe(before.rows[0].count);
   });
 
+  it('transcribes an explicitly attached prepared WAV for an asset without replacing the original asset', async () => {
+    const upload = await app.inject({ method: 'POST', url: '/api/assets', ...multipart('原始录音.wav', wave(), 'audio/wav') });
+    expect(upload.statusCode, upload.body).toBe(201);
+    const asset = upload.json<{ id: string }>();
+    const before = calls.length;
+    const response = await app.inject({ method: 'POST', url: `/api/assets/${asset.id}/transcription`, ...multipart('prepared.wav', wave(), 'audio/wav') });
+    expect(response.statusCode, response.body).toBe(200);
+    expect(response.json()).toEqual({ text: '明天上午十点在三楼开会', model: expect.stringContaining('whisper-small') });
+    expect(calls).toHaveLength(before + 1);
+    expect(calls.at(-1)).toMatchObject({ mime: 'audio/wav', name: 'prepared.wav' });
+    expect(calls.at(-1)!.path.endsWith('.wav')).toBe(false);
+    await expect(access(calls.at(-1)!.path)).rejects.toThrow();
+    expect((await app.inject({ method: 'GET', url: `/api/assets/${asset.id}`, headers })).statusCode).toBe(200);
+  });
+
+  it('rejects invalid prepared audio and keeps asset ownership and authentication checks', async () => {
+    const created = await app.inject({ method: 'POST', url: '/api/assets', ...multipart('原始录音.wav', wave(), 'audio/wav') });
+    expect(created.statusCode, created.body).toBe(201);
+    const id = created.json<{ id: string }>().id;
+    const foreign = randomUUID();
+    await pool.query('INSERT INTO assets(id,user_id,name,mime,size,object_key) VALUES($1,$2,$3,$4,$5,$6)', [foreign, 'another-account', 'foreign.wav', 'audio/wav', 4, randomUUID()]);
+    const before = calls.length;
+    const invalid = await app.inject({ method: 'POST', url: `/api/assets/${id}/transcription`, ...multipart('prepared.wav', Buffer.from('not audio'), 'audio/wav') });
+    expect(invalid.statusCode, invalid.body).toBe(400);
+    expect(invalid.json()).toMatchObject({ code: 'INVALID_MEDIA' });
+    const foreignResponse = await app.inject({ method: 'POST', url: `/api/assets/${foreign}/transcription`, ...multipart('prepared.wav', wave(), 'audio/wav') });
+    expect(foreignResponse.statusCode).toBe(404);
+    const unauthenticatedBody = multipart('prepared.wav', wave(), 'audio/wav');
+    const unauthenticated = await app.inject({ method: 'POST', url: `/api/assets/${id}/transcription`, payload: unauthenticatedBody.payload, headers: { 'content-type': unauthenticatedBody.headers['content-type'] } });
+    expect(unauthenticated.statusCode).toBe(401);
+    expect(calls).toHaveLength(before);
+  });
+
   it('rejects invalid or unauthenticated direct voice input without transcribing', async () => {
     const before = calls.length;
     const invalid = await app.inject({ method: 'POST', url: '/api/transcription', ...multipart('伪装.wav', Buffer.from('not audio'), 'audio/wav') });

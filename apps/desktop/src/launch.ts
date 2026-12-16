@@ -6,6 +6,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { copyDesktopWeb, copyRuntimeFiles, desktopKeyringBinding, writeRuntimeLicenses } from '../../../scripts/package-desktop.ts';
 import { prepareSemanticRuntime, semanticEnvironment } from '../../../scripts/semantic-runtime-package.ts';
+import { prepareTranscriptionRuntime, transcriptionEnvironment } from '../../../scripts/transcription-runtime-package.ts';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const project = path.resolve(root, '../..');
@@ -18,7 +19,8 @@ const nodeOptions = { bundle: true, platform: 'node' as const, format: 'esm' as 
 // Rebuild into Vite's clean output, then copy only deployable assets, never an old workspace tree.
 execFileSync(process.execPath, [path.join(path.dirname(require.resolve('vite/package.json')), 'bin/vite.js'), 'build', '--config', 'apps/web/vite.config.ts'], { cwd: project, stdio: 'inherit', timeout: 120_000 });
 await mkdir(path.join(dist, 'resources'), { recursive: true });
-for (const directory of ['resources/web', 'resources/postgres', 'resources/licenses/pglite', 'node_modules']) await rm(path.join(dist, directory), { recursive: true, force: true });
+for (const directory of ['resources/web', 'resources/postgres', 'resources/licenses/pglite', 'resources/whisper-model', 'node_modules']) await rm(path.join(dist, directory), { recursive: true, force: true });
+await Promise.all([rm(path.join(dist, 'transcription-worker.mjs'), { force: true }), rm(path.join(dist, 'resources/licenses/transcription-runtime.txt'), { force: true })]);
 await copyDesktopWeb(path.join(project, 'apps/web/dist'), path.join(dist, 'resources/web'));
 const postgres = path.dirname(require.resolve('@electric-sql/pglite'));
 await copyRuntimeFiles(postgres, path.join(dist, 'resources/postgres'), ['pglite.wasm', 'initdb.wasm', 'pglite.data']);
@@ -32,7 +34,7 @@ await copyRuntimeFiles(native, path.join(dist, `node_modules/@napi-rs/${binding}
 await Promise.all([
   build({ ...nodeOptions, banner: { js: `${banner.js}\n${semanticEnvironment}` }, entryPoints: [path.join(root, 'src/main.ts')], outfile: path.join(dist, 'main.mjs') }),
   build({ ...nodeOptions, entryPoints: [path.join(root, 'src/file-worker.ts')], outfile: path.join(dist, 'file-worker.mjs') }),
-  build({ ...nodeOptions, packages: 'bundle', banner: { js: `${banner.js}\n${semanticEnvironment}` }, entryPoints: [path.join(root, 'src/api-worker.ts')], outfile: path.join(dist, 'api-worker.mjs') }),
+  build({ ...nodeOptions, packages: 'bundle', banner: { js: `${banner.js}\n${semanticEnvironment}\n${transcriptionEnvironment}` }, entryPoints: [path.join(root, 'src/api-worker.ts')], outfile: path.join(dist, 'api-worker.mjs') }),
   build({ entryPoints: [path.join(root, 'src/preload.ts')], outfile: path.join(dist, 'preload.cjs'), bundle: true, platform: 'node', format: 'cjs', external: ['electron'], target: 'node22' }),
   build({ entryPoints: [path.join(root, 'src/local-files.ts')], outfile: path.join(dist, 'resources/local-files.js'), bundle: true, platform: 'browser', format: 'iife', target: 'chrome140' }),
   copyFile(path.join(root, 'resources/local-files.html'), path.join(dist, 'resources/local-files.html')),
@@ -51,6 +53,7 @@ await copyRuntimeFiles(path.join(project,'packages/agent/src'),dist,['script-san
 await copyRuntimeFiles(path.dirname(require.resolve('@jitl/quickjs-wasmfile-release-sync')),dist,['emscripten-module.wasm']);
 await writeRuntimeLicenses([...Object.keys(extractionRuntime.metafile.inputs),...Object.keys(scriptRuntime.metafile.inputs),...Object.keys(exportRuntime.metafile.inputs)],path.join(dist,'resources/licenses/workspace-runtime.txt'));
 await prepareSemanticRuntime({ project, destination: dist, modelDirectory: path.resolve(process.env.AI_NOTES_SEMANTIC_MODEL_DIR ?? path.join(project, '.data/semantic-model')) });
+await prepareTranscriptionRuntime({ project, destination: dist, modelDirectory: path.resolve(process.env.AI_NOTES_WHISPER_MODEL_DIR ?? path.join(project, '.data/whisper-model')) });
 if (!process.argv.includes('--build-only')) {
   const { default: electron } = await import('electron');
   const env = { ...process.env };

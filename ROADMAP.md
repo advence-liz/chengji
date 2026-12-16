@@ -10,7 +10,6 @@ Chengji is an open-source development preview. Priorities are shaped by real per
 
 ## Next
 
-- Bundle optional offline transcription support (model preparation and runtime lifecycle) in the desktop package, with clear size/privacy trade-offs.
 - Expand accessibility, keyboard navigation and mobile parity for core editing, media and assistant flows.
 - Improve formal installers, signing/notarization guidance and release automation while keeping development packages clearly labeled.
 - Add more device acceptance coverage for macOS architectures, Windows and mobile clients.

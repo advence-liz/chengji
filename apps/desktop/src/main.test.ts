@@ -19,6 +19,8 @@ const mocks = vi.hoisted(() => ({
   profile: vi.fn(),
   exit: vi.fn(),
   translated: vi.fn(),
+  setDisplayMediaRequestHandler: vi.fn(),
+  getSources: vi.fn(),
 }));
 vi.mock('node:child_process', () => ({ fork: mocks.fork }));
 vi.mock('./auth.ts', () => ({ installDesktopAuth: vi.fn() }));
@@ -39,7 +41,8 @@ vi.mock('electron', () => ({
   ipcMain: { handle: (name: string, handler: (...args: unknown[]) => Promise<unknown>) => mocks.handlers.set(name, handler) },
   Menu: { setApplicationMenu: vi.fn(), buildFromTemplate: vi.fn() },
   protocol: { registerSchemesAsPrivileged: vi.fn(), handle: vi.fn() },
-  session: { defaultSession: { webRequest: { onBeforeRequest: vi.fn() }, setPermissionRequestHandler: vi.fn() } },
+  desktopCapturer: { getSources: mocks.getSources },
+  session: { defaultSession: { webRequest: { onBeforeRequest: vi.fn() }, setPermissionRequestHandler: vi.fn(), setDisplayMediaRequestHandler: mocks.setDisplayMediaRequestHandler } },
 }));
 class Worker extends EventEmitter {
   connected = true;
@@ -81,6 +84,26 @@ describe('desktop main-process bounded IPC controls', () => {
   it('uses the Chengji display name while keeping the existing local userData directory', async () => {
     expect(mocks.setName).toHaveBeenCalledWith('Chengji');
     expect(mocks.setPath).toHaveBeenCalledWith('userData', join('/synthetic-profile', 'AI Notes'));
+  });
+
+  it('grants packaged display media only to trusted user-gesture renderer requests and uses the macOS system picker', async () => {
+    const call = mocks.setDisplayMediaRequestHandler.mock.calls.at(-1) as [ (request: { frame: { url: string } | null; securityOrigin: string; videoRequested: boolean; audioRequested: boolean; userGesture: boolean }, callback: (streams: unknown) => void) => Promise<void>, { useSystemPicker: boolean } ];
+    expect(call?.[0]).toBeTypeOf('function');
+    expect(call?.[1]).toEqual({ useSystemPicker: process.platform === 'darwin' });
+    const source = { id: 'screen:1', name: 'Synthetic screen' };
+    mocks.getSources.mockResolvedValueOnce([source]);
+    const granted = vi.fn();
+    const handler = call![0];
+    await handler({ frame: { url: 'app://notes/' }, securityOrigin: 'app://notes', videoRequested: true, audioRequested: true, userGesture: true }, granted);
+    expect(mocks.getSources).toHaveBeenCalledExactlyOnceWith({ types: ['screen'], thumbnailSize: { width: 0, height: 0 } });
+    expect(granted).toHaveBeenCalledExactlyOnceWith(process.platform === 'win32' ? { video: source, audio: 'loopback' } : { video: source });
+    const denied = vi.fn();
+    await handler({ frame: { url: 'https://untrusted.example/' }, securityOrigin: 'https://untrusted.example', videoRequested: true, audioRequested: true, userGesture: true }, denied);
+    await handler({ frame: { url: 'app://notes/' }, securityOrigin: 'app://notes', videoRequested: true, audioRequested: true, userGesture: false }, denied);
+    await handler({ frame: null, securityOrigin: 'app://notes', videoRequested: true, audioRequested: true, userGesture: true }, denied);
+    await handler({ frame: { url: 'app://notes/' }, securityOrigin: 'app://notes', videoRequested: false, audioRequested: true, userGesture: true }, denied);
+    expect(mocks.getSources).toHaveBeenCalledTimes(1);
+    expect(denied.mock.calls).toEqual([[{}], [{}], [{}], [{}]]);
   });
 
   it('pins the same non-sensitive local runtime snapshot before file-model send confirmation',async()=>{

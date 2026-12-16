@@ -203,14 +203,31 @@ export function registerAudioTranscriptionRoutes(app: FastifyInstance, deps: {
     const asset = result.rows[0];
     const mime = String(asset.mime);
     if (!mime.startsWith('audio/')) throw new DomainError('INVALID_MEDIA', '只有音频附件可以转写', 400);
+    let input: AudioTranscriptionInput = { path: join(deps.assetsDir, String(asset.object_key)), mime, name: String(asset.name) };
+    let temporaryPath: string | undefined;
+    const multipart = (request.headers['content-type'] ?? '').toLowerCase().startsWith('multipart/form-data');
+    if (multipart) {
+      const file = await request.file();
+      if (!file) throw new DomainError('MISSING_FILE', '请选择录音');
+      const buffer = await file.toBuffer();
+      const preparedMime = file.mimetype === 'audio/x-wav' ? 'audio/wav' : file.mimetype;
+      const actual = audioMime(buffer);
+      if (!preparedMime.startsWith('audio/') || !actual || actual !== preparedMime) throw new DomainError('INVALID_MEDIA', '只有音频文件可以转写');
+      const name = file.filename.replace(/[\\/\p{Cc}]/gu, '_').slice(0, 180) || '录音';
+      const tempPath = join(deps.assetsDir, `.transcription-${randomUUID()}`);
+      await writeFile(tempPath, buffer, { mode: 0o600, flag: 'wx' });
+      temporaryPath = tempPath;
+      input = { path: tempPath, mime: preparedMime, name };
+    }
     const controller = new AbortController();
     const abort = () => controller.abort(new DOMException('转写已取消', 'AbortError'));
     request.raw.once('aborted', abort);
     try {
-      const text = await deps.transcribe({ path: join(deps.assetsDir, String(asset.object_key)), mime, name: String(asset.name) }, controller.signal);
+      const text = await deps.transcribe(input, controller.signal);
       return { text, model: transcriptionModel };
     } finally {
       request.raw.removeListener('aborted', abort);
+      if (temporaryPath) await rm(temporaryPath, { force: true });
     }
   });
 }

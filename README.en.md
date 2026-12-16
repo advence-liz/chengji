@@ -13,8 +13,8 @@
 - **Notes workbench**: rich-text editing, folders, favorites, images/audio/tables, autosave, versions and export.
 - **Library**: upload originals, extract text, keep versions, search by keywords or optional offline semantic embeddings, and preserve provenance.
 - **Controlled AI assistant**: note-linked or standalone conversations, streaming replies, append/undo, proposals, approval receipts, personal memory, background tasks, Master/Worker delegation and Skills.
-- **Independent desktop runtime**: Electron + PGlite local workspace, OS-keychain model credentials, authorized disk-directory edits, and closed-workspace backup/restore migration.
-- **Voice input and local transcription**: Web/API supports pinned offline Whisper small quantized transcription with `ffmpeg`, editor and assistant dictation, and browser-consented tab-audio capture in the Web editor.
+- **Independent desktop runtime**: Electron + PGlite local workspace, bundled offline semantic search and speech transcription, OS-keychain model credentials, authorized disk-directory edits, and closed-workspace backup/restore migration.
+- **Voice input and local transcription**: the desktop app bundles the pinned Whisper small quantized model, CPU transcription worker and in-app audio decoding for offline transcription; Web/API can prepare the same model with `ffmpeg`. Editor and assistant dictation are supported, the Web editor can capture browser-consented tab audio, and Desktop captures a chosen screen or system audio through system sharing (Windows system-audio loopback; macOS 15+ system picker, with audio availability depending on the OS version).
 - **Self-hosting and clients**: Web/API server, Docker Compose and Render examples, CLI for authorized original files, and an Expo mobile client.
 
 ## Development preview downloads
@@ -50,7 +50,7 @@ pnpm dev
 - Documentation preview: `pnpm docs:dev`.
 - Affected checks: `pnpm test:affected`; full non-paid gate: `pnpm verify`.
 
-Offline transcription requires `ffmpeg` and the verified model prepared by `pnpm exec tsx scripts/prepare-transcription-model.ts`. The packaged desktop preview does not currently bundle the transcription worker or `ffmpeg`. See the English quick start (`doc/en/quick-start.md`) and the development guide (`doc/development.md`) in the repository.
+Packaged Desktop bundles the checksum-verified offline Whisper model and transcription worker and decodes recordings inside the app, so local transcription does not require `ffmpeg`. Web/API deployments can prepare the same model with `pnpm exec tsx scripts/prepare-transcription-model.ts` and use `ffmpeg` for non-WAV direct API uploads; the browser UI still decodes recordings to 16 kHz mono WAV locally before requesting transcription. See the English quick start (`doc/en/quick-start.md`) and the development guide (`doc/development.md`) in the repository.
 
 ## Data boundaries
 
