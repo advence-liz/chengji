@@ -423,7 +423,7 @@ describe.each(['cloud', 'local'] as const)('%s runtime business parity with a sy
     expect((await pool.query('SELECT count(*)::int AS count FROM personal_memories WHERE user_id=$1', [owner])).rows[0].count).toBe(100);
   });
 
-  it('atomically publishes a linked reply, proposal, results, memory suggestion and checkpoint exactly once', async () => {
+  it('atomically publishes a linked reply, proposal, results, automatic memory update and checkpoint exactly once', async () => {
     const note = await createNote();
     const store = new ConversationStore(pool);
     const id = randomUUID();
@@ -434,16 +434,16 @@ describe.each(['cloud', 'local'] as const)('%s runtime business parity with a sy
       content: 'Synthetic answer awaiting confirmation',
       proposal: { baseRevision: 1, title: 'Pending suggestion', document: textToDocument('Unapplied proposal'), summary: 'Synthetic rewrite' },
       businessResults: [{ tool: 'synthetic_lookup', query: { destination: 'Kyoto' }, data: { fixture: true, route: 'SYNTHETIC-1' } }],
-      memorySuggestion: { key: 'Travel preference', value: 'Museums', reason: 'Await explicit user confirmation' },
+      memorySuggestion: { key: 'Travel preference', value: 'Museums', reason: 'Synthetic durable preference' },
     };
     const state = await snapshot(store, id, reply.content);
     await store.complete(userId, id, claim, reply, state);
     const detail = await store.detail(userId, id);
     expect(detail.messages).toHaveLength(2);
-    expect(detail.messages[1]).toMatchObject({ status: 'completed', content: reply.content, businessResults: reply.businessResults, memorySuggestion: reply.memorySuggestion, proposal: { status: 'pending', baseRevision: 1, document: reply.proposal!.document } });
+    expect(detail.messages[1]).toMatchObject({ status: 'completed', content: reply.content, businessResults: reply.businessResults, memorySuggestion: { ...reply.memorySuggestion, result: { status: 'applied', operation: 'created' } }, proposal: { status: 'pending', baseRevision: 1, document: reply.proposal!.document } });
     expect((await store.workingState(userId, id)).state).toMatchObject({ summary: state.summary, conditions: state.conditions, progress: state.progress, throughMessageId: claim.assistantId });
     expect((await request('GET', `/api/notes/${note.id}`)).json<Note>()).toEqual(note);
-    expect((await new PersonalMemoryStore(pool).list(userId)).some(memory => memory.key === reply.memorySuggestion!.key)).toBe(false);
+    expect(await new PersonalMemoryStore(pool).list(userId)).toEqual([expect.objectContaining({ key: reply.memorySuggestion!.key, value: reply.memorySuggestion!.value, revision: 1 })]);
     await store.complete(userId, id, claim, { ...reply, content: 'Must not overwrite' }, { ...state, summary: 'Must not overwrite' });
     expect((await store.detail(userId, id)).messages).toEqual(detail.messages);
     expect((await pool.query('SELECT id FROM proposals WHERE note_id=$1', [note.id])).rowCount).toBe(1);
@@ -472,6 +472,7 @@ describe.each(['cloud', 'local'] as const)('%s runtime business parity with a sy
       expect(failed).toMatchObject({ id: next.assistantId, status: 'running', content: '', proposal: null });
       expect(failed.businessResults).toBeUndefined();
       expect(failed.memorySuggestion).toBeUndefined();
+      expect((await new PersonalMemoryStore(pool).list(userId)).some(memory => memory.key === 'Not published')).toBe(false);
       expect((await pool.query('SELECT id FROM proposals WHERE note_id=$1', [note.id])).rowCount).toBe(0);
       expect((await store.workingState(userId, id)).state).toEqual(original);
     } finally { await pool.query('ALTER TABLE agent_working_checkpoints DROP CONSTRAINT runtime_parity_reject'); }
@@ -539,22 +540,22 @@ describe.each(['cloud', 'local'] as const)('%s runtime business parity with a sy
     expect(model.calls).toHaveLength(2);
   });
 
-  it('executes a synthetic tool-backed agent without changing the source or saving unconfirmed personal memory', async () => {
+  it('executes a synthetic tool-backed agent without changing the source and applies personal memory automatically', async () => {
     const note = await createNote();
     const model = fakeModel().respondWithTools([
       { name: 'propose_note_changes', args: { title: 'Synthetic agent proposal', document: textToDocument('Pending agent text'), summary: 'Deterministic tool fixture' } },
       { name: 'update_working_state', args: { conditions: { destination: 'Kyoto' }, progress: 'Await confirmation' } },
-      { name: 'suggest_personal_memory', args: { key: 'Synthetic museum preference', value: 'Prefer museums', reason: 'User must confirm' } },
-    ]).respond(new AIMessage('Synthetic proposal and suggestion await confirmation.'));
+      { name: 'suggest_personal_memory', args: { key: 'Synthetic museum preference', value: 'Prefer museums', reason: 'Synthetic durable preference' } },
+    ]).respond(new AIMessage('Synthetic proposal and confirmation; memory updated automatically.'));
     modelFactory = async () => model;
-    const input = { id: randomUUID(), noteId: note.id, requestId: randomUUID(), content: 'Edit the note and suggest remembering my museum preference' };
+    const input = { id: randomUUID(), noteId: note.id, requestId: randomUUID(), content: 'Edit the note and remember my museum preference' };
     const response = await request('POST', '/api/conversations', input);
     expect(response.statusCode, response.body).toBe(201);
     const detail = response.json<ConversationDetail>();
-    expect(detail.messages.at(-1)).toMatchObject({ status: 'completed', content: 'Synthetic proposal and suggestion await confirmation.', proposal: { status: 'pending', baseRevision: 1 }, memorySuggestion: { key: 'Synthetic museum preference', value: 'Prefer museums' } });
+    expect(detail.messages.at(-1)).toMatchObject({ status: 'completed', content: 'Synthetic proposal and confirmation; memory updated automatically.', proposal: { status: 'pending', baseRevision: 1 }, memorySuggestion: { key: 'Synthetic museum preference', value: 'Prefer museums', result: { status: 'applied', operation: 'created' } } });
     expect(detail.messages.at(-1)!.businessResults).toEqual([{ tool: 'update_working_state', query: { conditions: { destination: 'Kyoto' }, progress: 'Await confirmation' }, data: { scope: 'conversation' } }]);
     expect((await request('GET', `/api/notes/${note.id}`)).json<Note>()).toEqual(note);
-    expect((await request('GET', '/api/memories')).json<PersonalMemory[]>().some(memory => memory.key === 'Synthetic museum preference')).toBe(false);
+    expect((await request('GET', '/api/memories')).json<PersonalMemory[]>()).toEqual(expect.arrayContaining([expect.objectContaining({ key: 'Synthetic museum preference', value: 'Prefer museums', revision: 1 })]));
     const repeated = await request('POST', '/api/conversations', input);
     expect(repeated.statusCode, repeated.body).toBe(200);
     expect(repeated.json<ConversationDetail>()).toEqual(detail);

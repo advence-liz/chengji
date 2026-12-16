@@ -26,9 +26,9 @@ async function main() {
     }
   } }];
   if (process.argv.includes('--probe')) {
-    const probe = await generateConversationReply({ model, note: null, history: [], workingState: { summary: '', conditions: {}, progress: null, recent: [], throughMessageId: null }, instruction: '请长期记住：我的常用出发地是南京。调用记忆建议工具等待我确认，不要说已经保存。同时记录本次查询条件 destination=京都，进度为等待日期。简短回复。' });
+    const probe = await generateConversationReply({ model, note: null, history: [], workingState: { summary: '', conditions: {}, progress: null, recent: [], throughMessageId: null }, instruction: '请长期记住：我的常用出发地是南京。直接调用个人记忆工具自动记录，不要让我确认。同时记录本次查询条件 destination=京都，进度为等待日期。简短回复。' });
     console.log(JSON.stringify({ probeObservation: { content: probe.content, memorySuggestion: probe.memorySuggestion, workingUpdate: probe.workingUpdate } }));
-    assert(probe.memorySuggestion?.value.includes('南京'), 'Real tool probe must produce a pending memory suggestion');
+    assert(probe.memorySuggestion?.value.includes('南京'), 'Real tool probe must produce a staged automatic memory update');
     assert.equal(probe.workingUpdate?.conditions.destination, '京都', 'Real tool probe must update structured working state');
     console.log(JSON.stringify({ probe: 'PASS real DeepSeek multi-tool loop', offlineModel: false, callbackObservedResponses: modelResponses, callbackObservedTotalTokens: observedTotalTokens, usageCoverage: 'incomplete-callbacks-only-not-for-billing' }));
   }

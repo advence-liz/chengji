@@ -104,7 +104,7 @@ flowchart TD
 | 工作区敏感修改 | trash_note、trash_file、edit_note、edit_file、batch_notes | durable 执行暂停等待明确批准后尝试 |
 | 关联笔记动作 | append_to_note、undo_note_append、propose_note_changes | 暂存一个追加、撤回或提案，最终由 API 提交 |
 | 局部提案 | propose_selected_changes | 受给定路径和 anchors 约束，工具不直接写入 |
-| 会话与个人信息 | update_working_state、suggest_personal_memory、search_personal_memories | 工作状态暂存；个人记忆建议不直接写 Store |
+| 会话与个人信息 | update_working_state、suggest_personal_memory、search_personal_memories | 工作状态暂存；记忆更新由服务端在回复提交事务中自动应用（敏感、超限或不匹配时跳过），工具不直接写 Store |
 | 委派 | delegate_task | Master 委派只读独立核对，Worker 不再次委派或执行写入 |
 | 澄清与计划 | ask_user、update_task_plan | 同一执行暂停问答；计划描述不授予权限或证明成功 |
 | 脚本 | run_script | 受限 JSON 计算，可预览或有授权地保存新文件 |

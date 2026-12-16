@@ -8,7 +8,7 @@ export function archiveStatusLabel(status: ConversationMessage['status']) {
   return status === 'waiting_approval' ? '等待确认' : status === 'waiting_input' ? '等待补充信息' : status === 'failed' ? '未完成' : status === 'running' ? '回复中' : '已完成';
 }
 
-const resultNames: Record<string, string> = { update_working_state: '查询条件与进度', search_personal_memories: '个人记忆查询', suggest_personal_memory: '个人记忆建议', propose_note_changes: '笔记修改建议' };
+const resultNames: Record<string, string> = { update_working_state: '查询条件与进度', search_personal_memories: '个人记忆查询', suggest_personal_memory: '个人记忆更新', propose_note_changes: '笔记修改建议' };
 
 function memoryError(reason: unknown) {
   return reason instanceof ApiError ? reason.message : errorMessage(reason);
@@ -57,8 +57,8 @@ export function PersonalMemories({ onClose }: { onClose(): void }) {
   const latest = editing && memories.find(memory => memory.id === editing.id);
   return <section className="personal-memory-manager" aria-label="个人记忆管理">
     <header className="memory-panel-header"><h2>个人记忆</h2><button className="icon-button" aria-label="返回当前对话" disabled={busy} onClick={onClose}><ChevronLeft size={17} /></button></header>
-    <p className="memory-explanation">只有你确认的信息才会跨对话使用。助手会按需查找相关偏好，不会把全部聊天自动记住。</p>
-    <p className="memory-explanation">不要保存密码、密钥或访问令牌。删除记忆不会删除原来的聊天档案。</p>
+    <p className="memory-explanation">助手会自动维护个人记忆：对话中明确说出的长期偏好、更正和忘记请求会在回复完成后自动处理，你可以随时在这里查看、编辑或删除。</p>
+    <p className="memory-explanation">不会自动保存密码、密钥或访问令牌。删除记忆不会删除原来的聊天档案。</p>
     {error && <p className="inline-error" role="alert">{error}</p>}
     {notice && <p className="memory-notice" role="status"><Check size={13} />{notice}</p>}
     <form className="memory-form" onSubmit={event => void save(event)}>
@@ -68,8 +68,8 @@ export function PersonalMemories({ onClose }: { onClose(): void }) {
       <div className="memory-actions"><button className="primary-button" type="submit" disabled={busy || loading || !key.trim() || !value.trim()}>{busy ? <Loader2 size={13} className="spin" /> : null}{editing ? '保存记忆' : '添加记忆'}</button>{editing && <button type="button" className="text-button" disabled={busy} onClick={() => { setEditing(null); setKey(''); setValue(''); setError(''); }}>取消编辑</button>}</div>
       {latest && latest.revision !== editing?.revision && <div className="memory-conflict"><p>列表中已有新版本。你的输入仍保留，请先核对最新内容，再决定是否继续编辑。</p><button type="button" className="text-button" disabled={busy} onClick={() => { setEditing(latest); setError(''); }}>使用最新版本继续编辑</button></div>}
     </form>
-    <div className="memory-list-heading"><h3>已确认的信息 <span>{memories.length}/100</span></h3><button className="icon-button" aria-label="刷新记忆列表" disabled={busy} onClick={() => void change(refresh)}><RefreshCw size={14} /></button></div>
-    {loading ? <p className="conversation-empty"><Loader2 size={14} className="spin" />正在读取个人记忆…</p> : !memories.length ? <p className="conversation-empty">还没有个人记忆。可以在这里添加，或确认助手提出的记忆建议。</p> : <div className="personal-memory-list">{memories.map(memory => <article className="personal-memory-item" key={memory.id}>
+    <div className="memory-list-heading"><h3>已保存的信息 <span>{memories.length}/100</span></h3><button className="icon-button" aria-label="刷新记忆列表" disabled={busy} onClick={() => void change(refresh)}><RefreshCw size={14} /></button></div>
+    {loading ? <p className="conversation-empty"><Loader2 size={14} className="spin" />正在读取个人记忆…</p> : !memories.length ? <p className="conversation-empty">还没有个人记忆。助手会自动记录你明确表达的长期偏好，你也可以在这里手动添加。</p> : <div className="personal-memory-list">{memories.map(memory => <article className="personal-memory-item" key={memory.id}>
       <div className="memory-item-heading"><h4>{memory.key}</h4><div><button className="icon-button" aria-label={`编辑${memory.key}`} disabled={busy} onClick={() => edit(memory)}><Pencil size={13} /></button><button className="icon-button" aria-label={`删除${memory.key}`} disabled={busy} onClick={() => { setRemoving(memory); setError(''); setNotice(''); }}><Trash2 size={13} /></button></div></div>
       <p>{memory.value}</p>
       {removing?.id === memory.id && <div className="memory-delete-confirm"><p>删除后，新对话不会再读取这条记忆。确定删除“{memory.key}”吗？</p><div className="memory-actions"><button className="secondary-button" disabled={busy} onClick={() => void change(async () => { await request(`/api/memories/${memory.id}`, { method: 'DELETE', body: JSON.stringify({ baseRevision: removing.revision }) }); if (mounted.current) { setRemoving(null); if (editing?.id === memory.id) { setEditing(null); setKey(''); setValue(''); } setNotice('已删除这条记忆'); } })}>确认删除记忆</button><button className="text-button" disabled={busy} onClick={() => setRemoving(null)}>取消删除</button></div></div>}
@@ -78,73 +78,31 @@ export function PersonalMemories({ onClose }: { onClose(): void }) {
 }
 
 export function MemorySuggestionCard({ suggestion, onManage }: { suggestion: MemorySuggestion; onManage(): void }) {
-  const [existing, setExisting] = useState<PersonalMemory | null>(null);
-  const [loadedFor, setLoadedFor] = useState<{ key: string; value: string; action: 'save' | 'delete' } | null>(null);
-  const [deleted, setDeleted] = useState(false);
-  const action = suggestion.action ?? 'save';
-  const forgetting = action === 'delete';
-  const supportedAction = action === 'save' || forgetting;
-  const [loading, setLoading] = useState(true);
-  const [needsReview, setNeedsReview] = useState(true);
-  const [refresh, setRefresh] = useState(0);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState('');
-  const lock = useRef(false);
-  const mounted = useRef(true);
-  const generation = useRef(0);
-  const ready = loadedFor?.key === suggestion.key && loadedFor.value === suggestion.value && loadedFor.action === action;
-  const saved = !forgetting && ready && existing?.key === suggestion.key && existing.value === suggestion.value;
-  useEffect(() => {
-    mounted.current = true;
-    const version = ++generation.current;
-    const controller = new AbortController();
-    setLoading(true); setNeedsReview(true); setLoadedFor(null); setExisting(null); setDeleted(false); setError('');
-    void request<PersonalMemory[]>('/api/memories', { signal: controller.signal }).then(entries => {
-      if (!mounted.current || generation.current !== version) return;
-      setExisting(entries.find(entry => entry.key === suggestion.key) ?? null);
-      setLoadedFor({ key: suggestion.key, value: suggestion.value, action }); setNeedsReview(false);
-    }).catch(reason => {
-      if (mounted.current && generation.current === version && !controller.signal.aborted) setError(memoryError(reason));
-    }).finally(() => { if (mounted.current && generation.current === version) setLoading(false); });
-    return () => { mounted.current = false; ++generation.current; controller.abort(); };
-  }, [suggestion.key, suggestion.value, action, refresh]);
-  async function confirm() {
-    if (lock.current || saved || loading || needsReview || !ready || !supportedAction || (forgetting && !existing)) return;
-    const version = generation.current;
-    lock.current = true; setBusy(true); setError('');
-    try {
-      if (forgetting && existing) {
-        await request<void>(`/api/memories/${existing.id}`, { method: 'DELETE', body: JSON.stringify({ baseRevision: existing.revision }) });
-        if (mounted.current && generation.current === version) { setExisting(null); setDeleted(true); }
-        return;
-      }
-      const stored = await request<PersonalMemory>(existing ? `/api/memories/${existing.id}` : '/api/memories', { method: existing ? 'PATCH' : 'POST', body: JSON.stringify({ key: suggestion.key, value: suggestion.value, ...(existing ? { baseRevision: existing.revision } : {}) }) });
-      if (!stored || stored.key !== suggestion.key || stored.value !== suggestion.value || (existing && stored.id !== existing.id)) throw new Error('保存结果尚未确认，请重新核对个人记忆。');
-      if (mounted.current && generation.current === version) setExisting(stored);
-    } catch (reason) {
-      if (mounted.current && generation.current === version) {
-        setNeedsReview(true);
-        setError(reason instanceof ApiError && reason.code === 'MEMORY_KEY_CONFLICT' ? '已有同名记忆，请重新核对当前内容后再确认，不会自动覆盖。' : `${memoryError(reason)} 请重新核对后再确认，不会自动覆盖。`);
-      }
-    } finally { lock.current = false; if (mounted.current) setBusy(false); }
-  }
-  function review() {
-    if (busy || loading) return;
-    setLoading(true); setNeedsReview(true); setLoadedFor(null); setRefresh(value => value + 1);
-  }
-  const absent = forgetting && ready && !needsReview && !loading && !existing;
-  return <section className="memory-suggestion" aria-label="待确认个人记忆">
-    <span className="tag">{forgetting ? absent ? deleted ? '已确认删除这条记忆' : '当前没有这条记忆' : '待确认的记忆删除' : saved ? '已保存到个人记忆' : existing ? '待确认的记忆更正' : '待确认的个人记忆'}</span>
+  const forgetting = suggestion.action === 'delete';
+  const result = suggestion.result;
+  const tag = !result
+    ? '历史记忆建议（未执行）'
+    : result.status === 'skipped'
+      ? forgetting ? '未自动删除' : '未自动保存'
+      : result.status === 'unchanged'
+        ? forgetting ? '当前没有这条记忆' : '这条记忆已经保存'
+        : result.operation === 'deleted'
+          ? '已自动删除这条记忆'
+          : result.operation === 'updated'
+            ? '已自动更新个人记忆'
+            : '已自动记住';
+  return <section className="memory-suggestion" aria-label="个人记忆更新">
+    <span className="tag">{tag}</span>
     <h3>{suggestion.key}</h3>
-    {forgetting ? existing && <div className="memory-conflict"><p><strong>{needsReview || !ready ? '上次核对的值' : '即将忘记'}</strong>{existing.value}</p></div> : existing && !saved ? <div className="memory-conflict" aria-label="记忆更正对照"><p><strong>{needsReview || !ready ? '上次核对的值' : '当前已确认'}</strong>{existing.value}</p><p><strong>建议改为</strong>{suggestion.value}</p></div> : <p>{suggestion.value}</p>}
+    {!forgetting && result?.operation === 'updated' && result.previousValue !== undefined
+      ? <div className="memory-conflict" aria-label="记忆更新对照"><p><strong>之前</strong>{result.previousValue}</p><p><strong>现在</strong>{suggestion.value}</p></div>
+      : <p>{suggestion.value}</p>}
     <small>{suggestion.reason}</small>
-    {forgetting ? <p className="memory-explanation">{absent ? '当前个人记忆中没有这条记忆。' : '确认后将删除上方这条长期记忆。'}不会删除原来的聊天和摘要，也不会清除已经出现的回复副本。</p> : !saved && <p className="memory-explanation">{existing ? '确认后将更正这条长期记忆；原来的聊天和摘要仍保留。' : '确认后，助手才会在其他对话中按需使用。'}</p>}
-    {loading && <p className="memory-explanation" role="status">正在核对个人记忆…</p>}
-    {error && <p className="inline-error" role="alert">{error}</p>}
-    {!supportedAction && <p className="inline-error" role="alert">不支持的记忆操作，请到个人记忆中核对。</p>}
+    {!result
+      ? <p className="memory-explanation">这是旧版本留下的记忆建议，尚未写入个人记忆。如仍需要，可前往个人记忆手动添加。</p>
+      : <p className="memory-explanation">{result.message}。{forgetting ? '不会删除原来的聊天和摘要，也不会清除已经出现的回复副本。' : '你可以在个人记忆管理中随时查看、编辑或删除。'}</p>}
     <div className="memory-actions">
-      {!saved && !absent && <button className="secondary-button" disabled={busy || loading || needsReview || !ready || !supportedAction || (forgetting && !existing)} onClick={() => void confirm()}>{busy ? <Loader2 size={13} className="spin" /> : null}{forgetting ? '确认忘记这条记忆' : existing ? '确认更正记忆' : '确认记住'}</button>}
-      <button className="text-button" disabled={busy || loading} onClick={review}>重新核对记忆</button><button className="text-button" disabled={busy} onClick={onManage}>管理个人记忆</button>
+      <button className="text-button" onClick={onManage}>管理个人记忆</button>
     </div>
   </section>;
 }

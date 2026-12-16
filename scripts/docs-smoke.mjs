@@ -39,6 +39,12 @@ try {
   await page.getByRole('heading', { name:/把个人记录变成可用资料/ }).waitFor();
   assert.equal(await page.locator('meta[name="robots"][content*="noindex"]').count(), 0, 'Public docs must be indexable');
   assert.ok((await page.title()).includes('澄记 Chengji'), 'Site title must use the public product name');
+  await page.getByRole('link', { name:'了解产品全貌', exact:true }).click();
+  await page.getByRole('heading', { name:/产品全貌：从记录、整理到受控 AI 协作/ }).waitFor();
+  assert.ok(await page.locator('.vp-doc').innerText().then(text => text.includes('核心能力速览') && text.includes('自动维护') && text.includes('当前阶段与验收边界')));
+  await page.locator('.vp-doc img').first().waitFor();
+  checks.push('product-overview');
+  await navigate('');
   await page.locator('.VPNavBarMenu').getByRole('link', { name:'使用手册', exact:true }).click();
   await page.getByRole('heading', { name:/按任务阅读完整使用手册/ }).waitFor();
   await page.getByRole('link', { name:'快速开始', exact:true }).first().click();
@@ -85,7 +91,7 @@ try {
 
   await page.setViewportSize({ width:390, height:844 });
   await page.emulateMedia({ colorScheme:'dark' });
-  for (const path of ['', 'guide/library.html', 'technical/agent-runtime.html', 'technical/clients.html', 'technical/engineering-and-operations.html', 'development.html', 'architecture/README.html', 'en/', 'en/quick-start.html']) {
+  for (const path of ['', 'guide/product-overview.html', 'guide/library.html', 'technical/agent-runtime.html', 'technical/clients.html', 'technical/engineering-and-operations.html', 'development.html', 'architecture/README.html', 'en/', 'en/quick-start.html']) {
     await navigate(path);
     const geometry = await page.evaluate(() => ({ viewport:innerWidth, document:document.documentElement.scrollWidth }));
     assert.ok(geometry.document <= geometry.viewport, `Horizontal overflow at ${path}: ${JSON.stringify(geometry)}`);

@@ -33,13 +33,25 @@ async function workspace() {
 }
 
 describe('persistent conversation model runtime', () => {
-  it('stages an explicit forget request without granting the model a memory deletion tool', async () => {
-    const model = fakeModel().respondWithTools([{ name: 'suggest_personal_memory', args: { action: 'delete', key: '旅行偏好', value: '优先公园', reason: '用户明确要求忘记' } }]).respond(new AIMessage('请确认删除这条长期记忆。'));
+  it('stages an explicit forget request for automatic application without granting the model a memory deletion tool', async () => {
+    const model = fakeModel().respondWithTools([{ name: 'suggest_personal_memory', args: { action: 'delete', key: '旅行偏好', value: '优先公园', reason: '用户明确要求忘记' } }]).respond(new AIMessage('已忘记。'));
     const bind = vi.spyOn(model, 'bindTools');
     const result = await generateConversationReply({ model, instruction: '忘记我的旅行偏好', note: null, history: [], workingState: { summary: '', conditions: {}, progress: null, recent: [], throughMessageId: null } });
     expect(result.memorySuggestion).toEqual({ action: 'delete', key: '旅行偏好', value: '优先公园', reason: '用户明确要求忘记' });
     expect(bind.mock.calls[0][0].map(tool => tool.name)).not.toContain('delete_personal_memory');
     expect(result.noteAction).toBeUndefined();
+  });
+
+  it('instructs the model to maintain durable personal memory automatically without asking the user to confirm', async () => {
+    const model = fakeModel().respondWithTools([{ name: 'suggest_personal_memory', args: { key: '旅行偏好', value: '优先博物馆', reason: '用户主动说明的长期偏好' } }]).respond(new AIMessage('记下了。'));
+    const bind = vi.spyOn(model, 'bindTools');
+    const result = await generateConversationReply({ model, instruction: '我喜欢逛博物馆，以后行程优先安排博物馆', note: null, history: [], workingState: { summary: '', conditions: {}, progress: null, recent: [], throughMessageId: null } });
+    expect(result.memorySuggestion).toMatchObject({ key: '旅行偏好', value: '优先博物馆' });
+    const memoryTool = bind.mock.calls[0][0].find(tool => tool.name === 'suggest_personal_memory');
+    expect(memoryTool?.description).toContain('automatically');
+    expect(memoryTool?.description).not.toContain('explicit confirmation');
+    expect(JSON.stringify(model.calls[0].messages[0].content)).toContain('without asking for confirmation');
+    expect(JSON.stringify(model.calls[1].messages)).toContain('automatically');
   });
 
   it('rejects unsupported memory actions instead of treating them as save or delete', async () => {

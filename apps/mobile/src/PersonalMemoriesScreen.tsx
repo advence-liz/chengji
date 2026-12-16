@@ -61,7 +61,7 @@ export function PersonalMemoriesScreen({ visible, api, onClose }: Props) {
       const saved = await savePersonalMemory(api, draft, editing);
       if (mounted.current && currentVisible.current && token === epoch.current) {
         setRows((items) => [saved, ...items.filter((item) => item.id !== saved.id)]);
-        reset(); setStatus('已确认记住，可用于后续对话。');
+        reset(); setStatus('已保存，可用于后续对话。');
       }
     } catch (error) { if (mounted.current && currentVisible.current && token === epoch.current) setError(`${errorMessage(error)}。当前草稿仍保留，没有覆盖云端记忆。`); }
     finally { lock.current = false; if (mounted.current) setBusy(false); }
@@ -85,7 +85,7 @@ export function PersonalMemoriesScreen({ visible, api, onClose }: Props) {
   return <View style={styles.screen}>
     <View style={styles.header}><Text style={styles.heading}>个人记忆</Text><Action label="返回对话" disabled={busy || loading} onPress={() => { if (!lock.current) onClose(); }} /></View>
     <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={styles.content}>
-      <Text style={styles.notice}>只有你确认保存的内容，才会成为跨会话个人记忆。请勿保存密码、访问令牌或密钥。</Text>
+      <Text style={styles.notice}>助手会在回复完成后自动维护个人记忆；你可以在这里查看、编辑或删除。请勿保存密码、访问令牌或密钥。</Text>
       <Text style={styles.section}>{editing ? '编辑个人记忆' : '添加个人记忆'}</Text>
       <Text style={styles.caption}>例如“出发地：上海”或“行程偏好：每天最多安排两处景点”。</Text>
       <TextInput accessibilityLabel="个人记忆名称" placeholder="名称，例如行程偏好" value={key} onChangeText={setKey} maxLength={80} editable={!busy && !loading} style={styles.input} />
@@ -96,9 +96,9 @@ export function PersonalMemoriesScreen({ visible, api, onClose }: Props) {
       {editing && latest && latest.revision !== editing.revision && <Action label="加载最新版本（放弃当前草稿）" disabled={busy || loading} onPress={() => { setEditing(latest); setKey(latest.key); setValue(latest.value); setError(''); }} />}
       {!!error && <Text selectable accessibilityRole="alert" style={styles.error}>{error}</Text>}
       {!!status && <Text accessibilityLiveRegion="polite" style={styles.success}>{status}</Text>}
-      <View style={styles.header}><Text style={styles.section}>已确认的记忆（{rows.length}）</Text><Action label="刷新个人记忆" disabled={busy || loading} onPress={() => void load()} /></View>
+      <View style={styles.header}><Text style={styles.section}>已保存的记忆（{rows.length}）</Text><Action label="刷新个人记忆" disabled={busy || loading} onPress={() => void load()} /></View>
       {loading && <ActivityIndicator accessibilityLabel="正在读取个人记忆" color={colors.accent} />}
-      {!loading && !rows.length && <Text style={styles.caption}>还没有个人记忆。普通聊天不会自动写入这里。</Text>}
+      {!loading && !rows.length && <Text style={styles.caption}>还没有个人记忆。助手会自动记录你明确表达的长期偏好，你也可以在这里手动添加。</Text>}
       {rows.map((item) => <View key={item.id} style={styles.memory}>
         <Text selectable style={styles.memoryKey}>{item.key}</Text><Text selectable style={styles.body}>{item.value}</Text><Text style={styles.caption}>版本 {item.revision}</Text>
         <View style={styles.header}><Action label={`编辑记忆：${item.key}`} disabled={busy || loading} onPress={() => edit(item)} /><Action label={`删除记忆：${item.key}`} disabled={busy || loading} onPress={() => { if (!lock.current) { setDeleting(item); setError(''); } }} /></View>

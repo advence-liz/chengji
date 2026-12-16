@@ -11,14 +11,14 @@
 @media(prefers-reduced-motion:reduce){html{scroll-behavior:auto}}
 </style>
 <main id="top">
-<header class="masthead"><div class="eyebrow">三层记忆 / 机制说明</div><span class="meta">源码核对 · 2026-12-11 · 阅读约 6 分钟</span></header>
+<header class="masthead"><div class="eyebrow">三层记忆 / 机制说明</div><span class="meta">源码核对 · 2026-12-16 · 阅读约 6 分钟</span></header>
 <div class="hero">
 <h1>记住当下，了解偏好，<br>保留原话。</h1>
 <p class="lead"><strong>产品仍然是短期记忆、长期记忆、会话历史三层。</strong>工作状态归入短期记忆；执行 checkpoint 用于任务恢复，不增加第四层个人记忆。</p>
 </div>
 <nav class="overview" aria-label="核心结论">
 <a href="#short-term"><b>短期记忆</b><strong>工作状态让当前对话接得上</strong><span>最近原文、较早摘要、当前条件与进度。</span></a>
-<a href="#personal"><b>长期记忆</b><strong>经确认的信息才能跨对话使用</strong><span>保存稳定偏好与事实，按需查找。</span></a>
+<a href="#personal"><b>长期记忆</b><strong>助手自动维护的偏好可跨对话使用</strong><span>保存稳定偏好与事实，可随时查看和管理。</span></a>
 <a href="#archive"><b>会话历史</b><strong>原始档案与压缩摘要分别保留</strong><span>保存完整记录，不代表每轮全部送入模型。</span></a>
 </nav>
 
@@ -35,7 +35,7 @@
 <text class="text" x="53" y="193">当前条件 ＋ 任务进度</text>
 <text class="small" x="53" y="228">它们一起帮助下一轮理解上下文</text>
 <rect class="box" x="478" y="20" width="470" height="116" rx="10"/>
-<text class="title" x="502" y="55">长期记忆 · 个人记忆</text><text class="text" x="502" y="85">经确认的稳定偏好、个人事实</text><text class="small" x="502" y="111">范围：同一用户，跨对话按需使用</text>
+<text class="title" x="502" y="55">长期记忆 · 个人记忆</text><text class="text" x="502" y="85">助手自动维护的稳定偏好、个人事实</text><text class="small" x="502" y="111">范围：同一用户，跨对话按需使用；用户可查看管理</text>
 <rect class="box" x="478" y="156" width="470" height="116" rx="10"/>
 <text class="title" x="502" y="191">会话历史 · 原始档案</text><text class="text" x="502" y="221">保留原始消息及已记录的业务结果</text><text class="small" x="502" y="247">用途：回看与核对，不等于全部进入上下文</text>
 <rect class="ghost" x="12" y="303" width="936" height="72" rx="6"/>
@@ -72,30 +72,30 @@
 </section>
 
 <section id="personal">
-<div class="section-heading"><span class="eyebrow">长期记忆</span><h2>稳定信息经确认保存，之后按需检索</h2><p>个人记忆用于复用长期有效的信息；临时筛选条件、一次查询结果和整段聊天不会自动转入这里。</p></div>
+<div class="section-heading"><span class="eyebrow">长期记忆</span><h2>助手自动维护，用户随时查看和管理</h2><p>个人记忆用于复用长期有效的信息；助手在回复完成时自动保存或更新，临时筛选条件、一次查询结果和整段聊天不会自动转入这里。</p></div>
 <figure class="figure-panel">
-<span class="figure-label">写入与读取 · 用户确认是写入边界</span>
-<div class="diagram wide"><svg viewBox="0 0 960 285" role="img" aria-label="助手提出记忆建议后等待用户确认，确认成功才写入个人记忆，同一对话后续轮次或其他对话均可按需检索，不确认则不写入">
+<span class="figure-label">写入与读取 · 回复提交时自动应用</span>
+<div class="diagram wide"><svg viewBox="0 0 960 285" role="img" aria-label="助手在对话中暂存记忆更新，回复完成时由服务端在同一事务中自动写入个人记忆；用户可以随时查看、编辑或删除，同一对话后续轮次或其他对话均可按需检索">
 <defs><marker id="memory-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10Z" fill="currentColor"/></marker></defs>
-<rect class="box" x="12" y="37" width="206" height="91" rx="6"/><text class="title" x="32" y="73">助手提出记忆建议</text><text class="small" x="32" y="102">此时尚未保存</text>
-<rect class="soft" x="305" y="37" width="168" height="91" rx="6"/><text class="title" x="336" y="73">用户确认</text><text class="small" x="330" y="102">或直接手动添加</text>
+<rect class="box" x="12" y="37" width="206" height="91" rx="6"/><text class="title" x="32" y="73">助手暂存记忆更新</text><text class="small" x="32" y="102">回复完成前尚未写入</text>
+<rect class="soft" x="305" y="37" width="168" height="91" rx="6"/><text class="title" x="320" y="73">回复提交自动应用</text><text class="small" x="318" y="102">同事务新增/更新/删除</text>
 <rect class="box" x="575" y="37" width="164" height="91" rx="6"/><text class="title" x="604" y="73">个人记忆</text><text class="small" x="596" y="102">可查看、编辑、删除</text>
 <rect class="box" x="575" y="199" width="164" height="66" rx="6"/><text class="title" x="586" y="239">后续对话回合</text>
-<path class="flow" d="M218 82H305" marker-end="url(#memory-arrow)"/><text class="small" x="234" y="67">请求确认</text>
-<path class="flow" d="M473 82H575" marker-end="url(#memory-arrow)"/><text class="small" x="486" y="67">确认并写入</text>
+<path class="flow" d="M218 82H305" marker-end="url(#memory-arrow)"/><text class="small" x="234" y="67">暂存更新</text>
+<path class="flow" d="M473 82H575" marker-end="url(#memory-arrow)"/><text class="small" x="486" y="67">随回复提交</text>
 <path class="flow" d="M657 199V128" marker-end="url(#memory-arrow)"/><text class="small" x="675" y="170">按需查询</text>
 <path class="flow" d="M739 82H807V232H739" marker-end="url(#memory-arrow)"/><text class="small" x="825" y="151">返回相关</text><text class="small" x="825" y="174">个人记忆</text>
-<path class="quiet-flow" d="M389 128V217H49"/><text class="small" x="49" y="199">未确认：不写入个人记忆</text><text class="small" x="49" y="250">临时条件、密码、密钥不应成为个人记忆</text>
+<path class="quiet-flow" d="M389 128V217H49"/><text class="small" x="49" y="199">敏感、超限或内容不匹配：跳过并记录结果</text><text class="small" x="49" y="250">临时条件、密码、密钥不应成为个人记忆</text>
 </svg></div>
 <span class="scroll-hint">宽图可左右滑动查看。</span>
-<figcaption>个人记忆管理支持用户直接添加。图中演示助手建议路径；同一对话后续轮次和其他对话均可检索。是否检索由本轮调用决定，不保证每轮都会读取记忆。</figcaption>
+<figcaption>个人记忆管理支持用户手动添加、编辑和删除。助手在对话中暂存更新，服务端随回复提交自动应用；同一对话后续轮次和其他对话均可检索。是否检索由本轮调用决定，不保证每轮都会读取记忆。</figcaption>
 </figure>
 <p class="note"><strong>当前检索边界：</strong>个人记忆采用关键词匹配，每次最多返回五条；这里没有把关键词查询表述成向量或语义记忆。文件库的语义检索是另一项能力。</p>
 </section>
 
 <section id="example">
-<div class="section-heading"><span class="eyebrow">同一件事，分别归位</span><h2>本次任务条件留在当前对话，长期偏好需要另行确认</h2><p>下面是说明用的虚构例子，不是用户真实数据，也不是应用界面截图。</p></div>
-<div class="case"><div class="case-request"><span class="badge">示例对话</span><p class="quote">“找出上个月的产品笔记，整理未完成事项。先别改原文。”</p><p>之后又补充：“也包括本月。另外，我一直偏好先给结论、再列待办，请记住。”</p></div><dl class="case-map"><div><dt>短期记忆 / 工作状态</dt><dd>应跟踪上个月＋本月、只整理未完成事项、不修改原文。</dd><small>由助手提交工作状态更新，不能把示例当成自动提取保证。</small></div><div><dt>长期记忆 / 待确认建议</dt><dd>“输出偏好：先给结论，再列待办。”</dd><small>先展示建议；用户确认、保存成功后才成为个人记忆。</small></div><div><dt>会话历史 / 原始档案</dt><dd>保留最初请求、范围修正、助手答复和消息中的记忆建议。</dd><small>点击“确认记住”目前不会另写一条档案事件，不能声称确认全过程已入档。</small></div></dl></div>
+<div class="section-heading"><span class="eyebrow">同一件事，分别归位</span><h2>本次任务条件留在当前对话，长期偏好自动写入个人记忆</h2><p>下面是说明用的虚构例子，不是用户真实数据，也不是应用界面截图。</p></div>
+<div class="case"><div class="case-request"><span class="badge">示例对话</span><p class="quote">“找出上个月的产品笔记，整理未完成事项。先别改原文。”</p><p>之后又补充：“也包括本月。另外，我一直偏好先给结论、再列待办，请记住。”</p></div><dl class="case-map"><div><dt>短期记忆 / 工作状态</dt><dd>应跟踪上个月＋本月、只整理未完成事项、不修改原文。</dd><small>由助手提交工作状态更新，不能把示例当成自动提取保证。</small></div><div><dt>长期记忆 / 自动更新</dt><dd>“输出偏好：先给结论，再列待办。”</dd><small>助手调用记忆工具暂存，服务端在回复提交事务中自动保存；用户可随时查看、编辑或删除。</small></div><div><dt>会话历史 / 原始档案</dt><dd>保留最初请求、范围修正、助手答复和消息中的记忆更新结果。</dd><small>自动更新结果随助手消息保存，不另写独立审计事件；后续编辑或删除记忆不会改写历史。</small></div></dl></div>
 </section>
 
 <section id="archive">
@@ -126,8 +126,8 @@
 
 <section id="rules">
 <div class="section-heading"><span class="eyebrow">理解与使用边界</span><h2>判断信息归属，看用途和作用范围</h2></div>
-<div class="rules"><div class="rule"><h3>只影响这件事 → 短期记忆</h3><p>当前筛选条件、临时决定、任务进度。它们可以保存下来续聊，但不自动影响所有新对话。</p></div><div class="rule"><h3>以后也有用 → 候选长期记忆</h3><p>稳定偏好、个人事实先确认再保存。临时业务结果和敏感凭据不应沉淀进个人记忆。</p></div><div class="rule"><h3>要核对原话 → 会话历史</h3><p>摘要不是逐字记录；历史保存了什么，也不代表模型此刻看到了什么。</p></div><div class="rule"><h3>要恢复执行 → checkpoint</h3><p>它是任务可靠性的基础设施。不是个人画像，也不是长期偏好的另一份存储。</p></div></div>
-<details class="source"><summary>查看源码依据与说明边界</summary><div class="sources"><p>本文解释产品的数据与执行边界；示意图不代表真实设备或模型验收。</p><div><b>短期记忆、五轮原文与滚动摘要</b><code>packages/agent/src/index.ts:126–180 · compactConversationState / applyWorkingUpdate</code><span>五个已完成回合、较早摘要、条件及进度；摘要不替代原始档案。</span></div><div><b>对话范围与持久保存</b><code>apps/api/src/conversation-store.ts:81–109, 293</code><span>工作状态按 conversation_id 保存，并与完成回复一同提交。</span></div><div><b>长期记忆确认、管理与检索</b><code>apps/web/src/personal-memories.tsx:87–97, 128–131<br>apps/api/src/personal-memory.ts:42–104<br>packages/agent/src/index.ts:235–242</code><span>助手建议不直接写入；用户确认后提交保存。个人记忆关键词检索按用户隔离，每次最多五条。</span></div><div><b>执行 checkpoint 与续跑</b><code>apps/api/src/conversation-turn.ts:49–76<br>packages/agent/src/durable-runtime.ts:31–84</code><span>执行 checkpointer 与对话 working state 分开传入；interrupt 暂停、Command 恢复，同一线程继续执行。</span></div><p>图中案例为虚构示例；所有示意图均为本文绘制，不是产品界面截图。本文只解释当前记忆边界，不承诺跨会话全文历史自动召回、记忆向量检索、自动遗忘或全局数据擦除。</p></div></details>
+<div class="rules"><div class="rule"><h3>只影响这件事 → 短期记忆</h3><p>当前筛选条件、临时决定、任务进度。它们可以保存下来续聊，但不自动影响所有新对话。</p></div><div class="rule"><h3>以后也有用 → 自动长期记忆</h3><p>稳定偏好、个人事实由助手在回复提交时自动维护，用户可随时查看和修改。临时业务结果和敏感凭据不应沉淀进个人记忆。</p></div><div class="rule"><h3>要核对原话 → 会话历史</h3><p>摘要不是逐字记录；历史保存了什么，也不代表模型此刻看到了什么。</p></div><div class="rule"><h3>要恢复执行 → checkpoint</h3><p>它是任务可靠性的基础设施。不是个人画像，也不是长期偏好的另一份存储。</p></div></div>
+<details class="source"><summary>查看源码依据与说明边界</summary><div class="sources"><p>本文解释产品的数据与执行边界；示意图不代表真实设备或模型验收。</p><div><b>短期记忆、五轮原文与滚动摘要</b><code>packages/agent/src/index.ts:126–180 · compactConversationState / applyWorkingUpdate</code><span>五个已完成回合、较早摘要、条件及进度；摘要不替代原始档案。</span></div><div><b>对话范围与持久保存</b><code>apps/api/src/conversation-store.ts:81–109, 293</code><span>工作状态按 conversation_id 保存，并与完成回复一同提交。</span></div><div><b>长期记忆自动维护、管理与检索</b><code>apps/web/src/personal-memories.tsx:79–117<br>apps/api/src/personal-memory.ts:42–130<br>apps/api/src/conversation-store.ts:340–365<br>packages/agent/src/index.ts:233–250</code><span>助手暂存更新，服务端在回复提交事务中自动应用；敏感、超限或内容不匹配时跳过并记录。用户可以查看、编辑和删除；关键词检索按用户隔离，每次最多五条。</span></div><div><b>执行 checkpoint 与续跑</b><code>apps/api/src/conversation-turn.ts:49–76<br>packages/agent/src/durable-runtime.ts:31–84</code><span>执行 checkpointer 与对话 working state 分开传入；interrupt 暂停、Command 恢复，同一线程继续执行。</span></div><p>图中案例为虚构示例；所有示意图均为本文绘制，不是产品界面截图。本文只解释当前记忆边界，不承诺跨会话全文历史自动召回、记忆向量检索、定时自动遗忘或全局数据擦除。</p></div></details>
 </section>
 <footer class="footer"><span>产品三层：短期记忆 · 长期记忆 · 会话历史</span><a href="#top">回到开头 ↑</a></footer>
 </main>
