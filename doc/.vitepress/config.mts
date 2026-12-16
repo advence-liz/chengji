@@ -1,9 +1,24 @@
+import { execFileSync } from 'node:child_process';
 import { defineConfig } from 'vitepress';
 import { withMermaid } from 'vitepress-plugin-mermaid';
 
+function resolveRepository(): string | undefined {
+  if (process.env.GITHUB_REPOSITORY) return process.env.GITHUB_REPOSITORY;
+  try {
+    const remote = execFileSync('git', ['config', '--get', 'remote.origin.url'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+    return remote.match(/github\.com[:/]([^/]+\/[^/]+?)(?:\.git)?$/i)?.[1];
+  } catch {
+    return undefined;
+  }
+}
+
 const base = process.env.DOCS_BASE ?? '/';
-const repository = process.env.GITHUB_REPOSITORY;
+const repository = resolveRepository();
 const repositoryUrl = repository ? `https://github.com/${repository}` : undefined;
+const releaseLinks = {
+  releases: repository ? `https://github.com/${repository}/releases` : 'https://github.com/releases',
+  download: repository ? `https://github.com/${repository}/releases/latest/download` : 'https://github.com/releases/latest/download',
+};
 if (!/^\/(?:[a-zA-Z0-9._-]+\/)*$/.test(base)) throw new Error('DOCS_BASE must be an absolute directory prefix ending in /');
 
 const description = '澄记 Chengji：开源的个人笔记与受控 AI 工作台，项目介绍、完整使用手册和技术方案。';
@@ -40,6 +55,7 @@ export default withMermaid(defineConfig({
       themeConfig: {
         logo: '/logo.svg',
         siteTitle: '澄记文档',
+        releaseLinks,
         nav: [
           { text: '项目介绍', link: '/' },
           { text: '使用手册', link: '/guide/' },
@@ -84,6 +100,7 @@ export default withMermaid(defineConfig({
       themeConfig: {
         logo: '/logo.svg',
         siteTitle: 'Chengji Docs',
+        releaseLinks,
         nav: [
           { text: 'Overview', link: '/en/' },
           { text: 'Quick start', link: '/en/quick-start' },

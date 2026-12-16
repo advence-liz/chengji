@@ -19,24 +19,26 @@
 - **语音输入与本地转写**：桌面版随包内置固定 Whisper small 量化离线模型、CPU 推理进程与应用内音频解码，上传或录制后可直接离线转写；Web/API 可准备同一离线模型并配合 `ffmpeg` 转写。编辑器与助手输入框均支持语音输入；Web 可录制其他标签页声音，桌面版经系统共享录制屏幕或系统声音（Windows 支持系统音频回环，macOS 15+ 使用系统屏幕共享选择器）。
 - **多端与自部署**：Web/API 服务、Docker Compose、CLI 原文件工具和 Expo 移动客户端。
 
-## 下载开发预览包
+## 下载开发预览版（Mac / Windows）
 
-当前是**开发预览版**，提供 macOS（Apple 芯片 / Intel）和 Windows x64 开发包，尚未完成签名与公证。
+当前是**开发预览版**，可直接从 GitHub Releases 下载，**不需要 GitHub 账号，也不需要登录**。提供 macOS（Apple 芯片 / Intel）和 Windows x64 三个包，均未完成签名与公证。
 
-1. 打开本仓库的 **Actions → Downloadable Web and Desktop packages**（配置见 [package.yml](.github/workflows/package.yml)），选择一条状态为 **Success** 的运行。
-2. 在页面底部 **Artifacts** 下载匹配平台的产物（下载 Actions 产物需要登录 GitHub 账号）。
-3. 解压下载包，再解压内层应用 ZIP，得到 `Chengji.app` 或 `Chengji.exe`。
-4. 打开应用并点击 **新建笔记**。无需注册、登录或安装开发工具。
-
-| 平台 | 选择的下载项 | 内层应用包 |
+| 你的电脑 | 直接下载 | 解压后打开 |
 | --- | --- | --- |
-| macOS Apple 芯片（M1 / M2 / M3 / M4） | `chengji-desktop-macos-arm64-…` | `Chengji-macos-arm64.zip` → `Chengji.app` |
-| macOS Intel 芯片 | `chengji-desktop-macos-x64-…` | `Chengji-macos-x64.zip` → `Chengji.app` |
-| Windows x64 | Windows 工作流中的 `chengji-desktop-windows-x64-…` | `Chengji-windows-x64.zip` → `Chengji.exe` |
+| macOS Apple 芯片（M1 / M2 / M3 / M4） | [下载 Apple 芯片版](../../releases/latest/download/Chengji-macos-arm64.zip) | `Chengji.app` |
+| macOS Intel 芯片 | [下载 Intel 芯片版](../../releases/latest/download/Chengji-macos-x64.zip) | `Chengji.app` |
+| Windows x64 | [下载 Windows 版](../../releases/latest/download/Chengji-windows-x64.zip) | `Chengji.exe` |
 
-不确定芯片类型时，在 Mac 的 **苹果菜单 → 关于本机** 中查看“芯片”或“处理器”。没有合适产物时，可按[研发与维护指南](doc/development.md)在本地运行 `pnpm desktop:package` 构建。
+不确定 Mac 芯片类型时，点击 **苹果菜单 → 关于本机**，查看“芯片”或“处理器”：Apple M 开头选 Apple 芯片版，Intel 选 Intel 芯片版。
 
-> macOS 开发预览包未签名、未公证，系统可能阻止打开。遇到安全提示请保留提示并反馈，不必为体验关闭系统安全保护。Actions 产物仅保留有限时间；当前也不是正式安装器或自动更新发行版。
+### 第一次打开
+
+1. 点击上表对应的下载链接，浏览器会下载一个 ZIP 文件。
+2. 双击解压。macOS 把 `Chengji.app` 拖到“应用程序”；Windows 解压整个文件夹后双击 `Chengji.exe`（保留同目录文件，不要只复制 exe）。
+3. macOS 首次打开可能被系统拦截，因为开发包未签名、未公证：先尝试右键 `Chengji.app` → **打开**；如果仍被拦截，打开 **系统设置 → 隐私与安全性**，在底部点击 **仍要打开** 并确认。Windows 如出现 SmartScreen 提示，点击 **更多信息 → 仍要运行**。
+4. 打开应用并点击 **新建笔记**，无需注册、登录或安装开发工具。
+
+> 请只从本项目的 [GitHub Releases](../../releases) 下载。未签名开发包会出现系统安全提示；如果不确定来源或不愿继续，请不要绕过提示，也不要关闭系统安全保护。当前不提供正式签名或自动更新；升级或换电脑前请先按使用手册备份本机空间。需要校验文件完整性时，可对照 [SHA256SUMS.txt](../../releases/latest/download/SHA256SUMS.txt)；开发者仍可按[研发与维护指南](doc/development.md)在本地运行 `pnpm desktop:package` 构建。
 
 ## 配置自己的 DeepSeek Key 使用 AI
 

@@ -2,7 +2,7 @@
 
 **Mac 默认在本机使用，不需要注册或搭服务器；不配置 AI 密钥也能记笔记。** Web 和手机连接服务端，与 Mac 本机空间不是同一份数据，也不会自动同步。
 
-本手册面向个人使用者。当前产品名称为“澄记 Chengji”；安装入口仍是 GitHub Actions 中的开发预览包，不是正式签名发行版。
+本手册面向个人使用者。当前产品名称为“澄记 Chengji”；安装入口是 GitHub Releases 中的开发预览包，不是正式签名发行版。
 
 ## 先选数据位置，再选客户端
 
@@ -14,28 +14,24 @@
 | Desktop 远程模式 | 由维护者显式配置连接服务端 | 不是本机数据同步开关 |
 | CLI | 命令行处理授权目录里的原文件 | 不是笔记管理界面，见[桌面与原文件](desktop.md) |
 
-当前提供 Mac 双架构和 Windows x64 开发预览包。Web 尚无默认公网使用地址；iOS/Android 暂无正式签名分发入口。开发客户端、模拟器和安装包不能互相替代。Windows 的实际窗口、媒体持久化与迁移由独立 Windows 工作流验收；不代表正式安装器、系统凭据或物理设备均已验证。
+当前提供 Mac 双架构和 Windows x64 开发预览包，可直接从 GitHub Releases 下载；Web 尚无默认公网使用地址；iOS/Android 暂无正式签名分发入口。开发客户端、模拟器和安装包不能互相替代。Windows 的实际窗口、媒体持久化与迁移由独立 Windows 工作流验收；不代表正式安装器、系统凭据或物理设备均已验证。
 
-## 从 GitHub Actions 获取匹配芯片的 Mac 包
+## 直接用浏览器下载 Mac / Windows 应用
 
-1. 打开当前 GitHub 仓库的 **Actions → Downloadable Web and Desktop packages**（配置见 `.github/workflows/package.yml`）。
-2. 选择一条状态为 **Success** 的运行。
-3. 在该页面底部 **Artifacts** 下载匹配芯片的产物；下载 GitHub Actions 产物需要登录 GitHub 账号。
-4. 解压下载文件，再解压内层应用 ZIP，得到 `Chengji.app`。
-5. 打开应用，点击 **新建笔记**。
+**不需要 GitHub 账号，也不需要登录。** 先确认你的电脑类型，再点击对应链接：
 
-| Mac 类型 | 下载项前缀 | 内层应用 ZIP |
-| --- | --- | --- |
-| Apple 芯片 | `chengji-desktop-macos-arm64-` | `Chengji-macos-arm64.zip` |
-| Intel 芯片 | `chengji-desktop-macos-x64-` | `Chengji-macos-x64.zip` |
+<ReleaseDownloads />
 
-可在“苹果菜单 → 关于本机”确认芯片。Actions 产物仅保留有限时间；没有成功产物时，可按[研发指南](../development.md)在本地运行 `pnpm desktop:package` 构建，不要用来源不明的包替代。
+不确定 Mac 芯片类型时，点击 **苹果菜单 → 关于本机**，查看“芯片”或“处理器”：Apple M 开头选 Apple 芯片版，Intel 选 Intel 芯片版。
 
-### Windows x64 使用独立开发包
+### 第一次打开
 
-在 **Actions → Windows x64 desktop package** 选择成功运行，下载前缀为 `chengji-desktop-windows-x64-` 的产物。解压内层 `Chengji-windows-x64.zip` 后打开其中的 `Chengji.exe`。这是开发预览包，不是正式安装器；实际窗口、媒体持久化、离线转写与迁移的 CI 验收不代表签名、系统凭据或物理音频设备全链路均已验证。
+1. 点击上表对应的下载链接，浏览器会下载一个 ZIP 文件。
+2. 双击解压。macOS 把 `Chengji.app` 拖到“应用程序”；Windows 解压整个文件夹后双击 `Chengji.exe`（保留同目录文件，不要只复制 exe）。
+3. macOS 首次打开可能被系统拦截，因为开发包未签名、未公证：先尝试右键 `Chengji.app` → **打开**；如果仍被拦截，打开 **系统设置 → 隐私与安全性**，在底部点击 **仍要打开** 并确认。Windows 如出现 SmartScreen 提示，点击 **更多信息 → 仍要运行**。
+4. 打开应用，点击 **新建笔记**。无需注册、登录或安装开发工具。
 
-> 应用尚未完成 Apple 签名与公证。系统可能阻止打开；请保留安全提示并反馈，不要为了体验关闭系统安全保护。存在打包工作流不代表当前已产生可安装包。
+> 请只从本项目的 <ReleaseLink>GitHub Releases</ReleaseLink> 下载，不要用来源不明的包替代。未签名开发包会出现系统安全提示；如果不确定来源或不愿继续，请不要绕过提示，也不要关闭系统安全保护。当前不提供正式签名或自动更新；升级或换电脑前请先按[备份与故障处理](backup-and-troubleshooting.md)保存本机空间。需要校验文件完整性时，可对照 <ReleaseLink asset="SHA256SUMS.txt">SHA256SUMS.txt</ReleaseLink>；没有合适包时可按[研发指南](../development.md)在本地运行 `pnpm desktop:package` 构建。
 
 ## 新建、编辑并确认笔记已经保存
 

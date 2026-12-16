@@ -49,6 +49,10 @@ try {
   await page.getByRole('heading', { name:/按任务阅读完整使用手册/ }).waitFor();
   await page.getByRole('link', { name:'快速开始', exact:true }).first().click();
   await page.getByRole('heading', { name:/先在自己的空间记下一篇笔记/ }).waitFor();
+  for (const asset of ['Chengji-macos-arm64.zip', 'Chengji-macos-x64.zip', 'Chengji-windows-x64.zip']) {
+    assert.ok(await page.locator(`.vp-doc a[href$="/releases/latest/download/${asset}"]`).count() > 0, `Quick start must offer direct download link for ${asset}`);
+  }
+  assert.ok(await page.locator('.vp-doc').innerText().then(text => text.includes('不需要 GitHub 账号')));
   checks.push('desktop-home-navigation-handbook');
 
   await page.locator('.VPNavBarSearch button').click();
@@ -63,6 +67,7 @@ try {
   await page.getByRole('heading', { name:/Turn personal records into useful material/ }).waitFor();
   await page.getByRole('link', { name:'Quick start', exact:true }).first().click();
   await page.getByRole('heading', { name:/Create your first note in your own space/ }).waitFor();
+  assert.ok(await page.locator('.vp-doc a[href$="/releases/latest/download/Chengji-macos-arm64.zip"]').count() > 0, 'English quick start must offer direct download links');
   await page.locator('.VPNavBarSearch button').click();
   await search.fill('Desktop');
   await page.locator('.VPLocalSearchBox a').first().waitFor();

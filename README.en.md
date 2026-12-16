@@ -17,17 +17,26 @@
 - **Voice input and local transcription**: the desktop app bundles the pinned Whisper small quantized model, CPU transcription worker and in-app audio decoding for offline transcription; Web/API can prepare the same model with `ffmpeg`. Editor and assistant dictation are supported, the Web editor can capture browser-consented tab audio, and Desktop captures a chosen screen or system audio through system sharing (Windows system-audio loopback; macOS 15+ system picker, with audio availability depending on the OS version).
 - **Self-hosting and clients**: Web/API server, Docker Compose and Render examples, CLI for authorized original files, and an Expo mobile client.
 
-## Development preview downloads
+## Download the development preview (Mac / Windows)
 
-This is an unsigned **development preview**. Download workflow artifacts from **Actions → Downloadable Web and Desktop packages** in this repository (see [package.yml](.github/workflows/package.yml)). GitHub login is required to download Actions artifacts.
+This is an unsigned **development preview**. Download it directly from GitHub Releases; **no GitHub account or login is required**. Packages are provided for macOS (Apple silicon and Intel) and Windows x64.
 
-| Platform | Artifact prefix | Inner application |
+| Your computer | Direct download | App after extraction |
 | --- | --- | --- |
-| macOS Apple silicon | `chengji-desktop-macos-arm64-…` | `Chengji-macos-arm64.zip` → `Chengji.app` |
-| macOS Intel | `chengji-desktop-macos-x64-…` | `Chengji-macos-x64.zip` → `Chengji.app` |
-| Windows x64 | `chengji-desktop-windows-x64-…` from the Windows workflow | `Chengji-windows-x64.zip` → `Chengji.exe` |
+| macOS Apple silicon (M1 / M2 / M3 / M4) | [Download for Apple silicon](../../releases/latest/download/Chengji-macos-arm64.zip) | `Chengji.app` |
+| macOS Intel | [Download for Intel](../../releases/latest/download/Chengji-macos-x64.zip) | `Chengji.app` |
+| Windows x64 | [Download for Windows](../../releases/latest/download/Chengji-windows-x64.zip) | `Chengji.exe` |
 
-macOS packages are not signed or notarized and may be blocked by Gatekeeper. These artifacts are not production installers and do not provide auto-update. You can also build locally with `pnpm desktop:package`; see [doc/development.md](doc/development.md).
+Not sure which Mac chip you have? Open the Apple menu → **About This Mac** and check “Chip” or “Processor”: Apple M-series uses the Apple silicon build; Intel uses the Intel build.
+
+### First launch
+
+1. Click the matching download link above; your browser downloads a ZIP file.
+2. Double-click to extract it. On macOS, drag `Chengji.app` into Applications. On Windows, extract the whole folder and double-click `Chengji.exe` (keep sibling files; do not copy only the exe).
+3. macOS may block the first launch because the preview is unsigned and not notarized. First try right-clicking `Chengji.app` → **Open**. If it is still blocked, open **System Settings → Privacy & Security**, click **Open Anyway** near the bottom and confirm. On Windows, if SmartScreen appears, choose **More info → Run anyway**.
+4. Open the app and click **New note**. No registration, login or developer tools are required.
+
+> Download only from the project's [GitHub Releases](../../releases). Unsigned preview builds trigger security warnings; if you cannot confirm the source or do not want to continue, do not bypass the warning and do not disable system protections. There is no signed build or auto-update yet; back up the local workspace before upgrading or moving computers. For integrity verification, compare against [SHA256SUMS.txt](../../releases/latest/download/SHA256SUMS.txt). Developers can still build locally with `pnpm desktop:package`; see [doc/development.md](doc/development.md).
 
 ## Enable AI with your own key
 

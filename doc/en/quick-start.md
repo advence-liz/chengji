@@ -13,18 +13,22 @@ This project is an open-source development preview. Installers and packages are 
 | Mobile | Native development client connected to a server address | Cannot open a Desktop local workspace directly |
 | CLI | Original files in an authorized directory | Not a complete note management UI |
 
-## Download a development package
+## Download the Mac or Windows app directly
 
-1. Open the repository on GitHub and choose **Actions → Downloadable Web and Desktop packages** (workflow configuration: `.github/workflows/package.yml`).
-2. Select a successful run made from the commit you want to try.
-3. Download the artifact for your platform from **Artifacts** (GitHub login is required to download workflow artifacts):
-   - macOS Apple silicon: prefix `chengji-desktop-macos-arm64-`
-   - macOS Intel: prefix `chengji-desktop-macos-x64-`
-   - Windows x64: workflow **Windows x64 desktop package**, artifact prefix `chengji-desktop-windows-x64-`
-4. Extract the downloaded archive, then extract `Chengji-macos-arm64.zip`, `Chengji-macos-x64.zip` or `Chengji-windows-x64.zip` to get `Chengji.app` or `Chengji.exe`.
-5. Open the application and create a note.
+**No GitHub account or login is required.** Confirm your computer type, then click the matching link:
 
-macOS packages are unsigned and notarized. macOS may block them; keep the security warning and report it instead of disabling system protections. CI artifacts expire; build locally with `pnpm desktop:package` if no suitable artifact is available (see `doc/development.md`).
+<ReleaseDownloads locale="en" />
+
+Not sure which Mac chip you have? Open the Apple menu → **About This Mac** and check “Chip” or “Processor”: Apple M-series uses the Apple silicon build; Intel uses the Intel build.
+
+### First launch
+
+1. Click the matching download link above; your browser downloads a ZIP file.
+2. Double-click to extract it. On macOS, drag `Chengji.app` into Applications. On Windows, extract the whole folder and double-click `Chengji.exe` (keep sibling files; do not copy only the exe).
+3. macOS may block the first launch because the preview is unsigned and not notarized. First try right-clicking `Chengji.app` → **Open**. If it is still blocked, open **System Settings → Privacy & Security**, click **Open Anyway** near the bottom and confirm. On Windows, if SmartScreen appears, choose **More info → Run anyway**.
+4. Open the app and click **New note**. No registration, login or developer tools are required.
+
+> Download only from the project's <ReleaseLink>GitHub Releases</ReleaseLink>. Unsigned preview builds trigger security warnings; if you cannot confirm the source or do not want to continue, do not bypass the warning and do not disable system protections. There is no signed build or auto-update yet; back up the local workspace before upgrading or moving computers. For integrity verification, compare against <ReleaseLink asset="SHA256SUMS.txt">SHA256SUMS.txt</ReleaseLink>. Developers can still build locally with `pnpm desktop:package`; see `doc/development.md`.
 
 ## Enable AI only when needed
 
