@@ -1,6 +1,6 @@
 ---
 name: ai-notes-e2e-android
-description: AI Notes Expo Android 模拟器或 Android 测试机原生端到端；说验 Android、权限、附件或录音时使用。
+description: 澄记 Chengji Expo Android 模拟器或 Android 测试机原生端到端；说验 Android、权限、附件或录音时使用。
 ---
 
 # Android 端到端验收

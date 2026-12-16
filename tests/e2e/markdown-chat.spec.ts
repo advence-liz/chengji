@@ -15,7 +15,7 @@ import type { ConversationDetail } from '../../packages/core/src/index.ts';
 import { SyntheticStreamControl } from '../fixtures/streaming-worker-model';
 import { isSyntheticWorkerInput } from '../fixtures/worker-model-input';
 
-const markdown = '# 合成验收标题\n\n**重点**与*强调*\n\n- 第一条\n- 第二条\n\n| 项目 | 很长的合成描述字段 | 第三列内容 |\n| --- | --- | --- |\n| A | 手机表格内部滚动不扩展页面宽度的长文本 | 内部横向滚动 |\n\n```js\nconst example = "<script>";\n```\n\n[安全文档](https://example.test/docs) [危险链接](javascript:alert%281%29) [凭证链接](https://user:secret@example.test/) [应用链接](app://notes)\n\n![像素追踪](https://tracker.example.test/pixel)\n\n<script>window.markdownAttack = true</script>\n\n<iframe src="https://tracker.example.test/frame"></iframe>';
+const markdown = '# 合成验收标题\n\n**重点**与*强调*\n\n- 第一条\n- 第二条\n\n| 项目 | 很长的合成描述字段 | 第三列内容 |\n| --- | --- | --- |\n| A | 手机表格内部滚动不扩展页面宽度的长文本 LONG_TABLE_CELL_WITHOUT_BREAKS_0123456789_ABCDEFGHIJKLMNOPQRSTUVWXYZ | 内部横向滚动 |\n\n```js\nconst example = "<script>";\n```\n\n[安全文档](https://example.test/docs) [危险链接](javascript:alert%281%29) [凭证链接](https://user:secret@example.test/) [应用链接](app://notes)\n\n![像素追踪](https://tracker.example.test/pixel)\n\n<script>window.markdownAttack = true</script>\n\n<iframe src="https://tracker.example.test/frame"></iframe>';
 let release: (() => void) | undefined;
 let active = 0, calls = 0;
 class SyntheticMarkdownModel extends BaseChatModel {
@@ -102,7 +102,7 @@ test('renders safe Master draft and authoritative assistant Markdown while keepi
   await expect(link).toHaveAttribute('href', 'https://example.test/docs');await expect(link).toHaveAttribute('rel', 'noopener noreferrer');await expect(link).toHaveAttribute('referrerpolicy', 'no-referrer');
   await expect(draft.locator('img,iframe,script')).toHaveCount(0);
   await page.setViewportSize({ width: 390, height: 844 });
-  const table = draft.getByRole('region', { name: 'Markdown 表格' });await table.scrollIntoViewIfNeeded();
+  const table = draft.getByRole('region', { name: 'Markdown 表格' });await expect(table).toBeVisible();
   expect(await table.evaluate(element => element.scrollWidth > element.clientWidth)).toBe(true);
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
   await table.evaluate(element => { element.scrollLeft = element.scrollWidth; });expect(await table.evaluate(element => element.scrollLeft)).toBeGreaterThan(0);

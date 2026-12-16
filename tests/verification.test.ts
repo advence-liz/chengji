@@ -162,6 +162,14 @@ describe('project verification contract', () => {
     expect(desktop.requirements.join(' ')).toContain('apps/desktop/src/standalone.smoke.ts --model');
   });
 
+  it('maps automatic audio transcription to behavioral, browser and explicit offline model acceptance', () => {
+    for (const id of ['unit', 'web-browser']) expect(verificationSteps.find(step => step.id === id)?.flows).toContain('audio-transcription');
+    const check = manualChecks.find(item => item.id === 'offline-transcription');
+    expect(check?.entrypoint).toBe('scripts/prepare-transcription-model.ts');
+    expect(check?.requirements.join(' ')).toContain('AI_NOTES_WHISPER_MODEL_DIR');
+    expect(check?.requirements.join(' ')).toContain('ffmpeg');
+  });
+
   it('lists platform smoke entrypoints separately from the automated gate', () => {
     for (const id of ['android', 'ios']) {
       const instructions = manualChecks.find(check => check.id === id)?.requirements.join(' ');
@@ -182,7 +190,7 @@ describe('project verification contract', () => {
     expect(verificationSteps.some(step => step.id === 'mobile-components')).toBe(false);
   });
   it('keeps GUI and paid acceptance explicit and links real maintenance entrypoints', () => {
-    expect(manualChecks.map(check => check.id)).toEqual(['offline-semantic', 'windows-desktop', 'desktop', 'android', 'ios', 'mobile-components', 'paid-model', 'portable-environment']);
+    expect(manualChecks.map(check => check.id)).toEqual(['offline-semantic', 'offline-transcription', 'windows-desktop', 'desktop', 'android', 'ios', 'mobile-components', 'paid-model', 'portable-environment']);
     expect(manualChecks.find(check => check.id === 'windows-desktop')?.entrypoint).toBe('apps/desktop/src/windows.smoke.ts');
     for (const check of manualChecks) {
       expect(check.requirements.length).toBeGreaterThan(0);

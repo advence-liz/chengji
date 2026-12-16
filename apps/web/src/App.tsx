@@ -1,13 +1,14 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import type { Editor } from '@tiptap/react';
-import { Check, ChevronRight, Download, FilePlus2, Folder as FolderIcon, FolderPlus, History, ImagePlus, Loader2, LogOut, Menu, Mic, Pencil, Plus, Search, Sparkles, Square, Star, Trash2, Upload, X } from 'lucide-react';
+import { Check, ChevronRight, Download, FilePlus2, Folder as FolderIcon, FolderPlus, History, ImagePlus, Loader2, LogOut, Menu, MessageSquare, Mic, Monitor, Pencil, Plus, Search, Sparkles, Square, Star, Trash2, Upload, X } from 'lucide-react';
 import { documentSchema, documentToText, textToDocument, type Asset, type DocumentNode, type Folder, type Note, type NoteVersion, type Proposal } from '../../../packages/core/src/index';
 import { errorMessage, getNote, request } from './api';
-import { NoteEditor } from './editor';
+import { NoteEditor, type AudioTranscriptionUpdate } from './editor';
 import { SelectionEditing } from './selection-editor';
 import { captureSelection, persistedAnchors, type SelectionSnapshot, type SelectionProposal } from './selection-editing';
 import { Assistant } from './assistant';
 import { mediaMimeKind, safeAssetUrl, SaveQueue, type SaveState } from './save-queue';
+import { prepareTranscriptionAudio } from './transcription-audio';
 import { createAuthClient } from 'better-auth/client';
 import { electronProxyClient } from '@better-auth/electron/proxy';
 import { DesktopSettings } from './desktop-settings';
@@ -148,14 +149,19 @@ function Workspace({ user, localMode, onLogout }: { user: User; localMode: boole
   const [loading, setLoading] = useState(true);
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [assistantOpen, setAssistantOpen] = useState(true);
+  const [sidebarScope, setSidebarScope] = useState<'notes' | 'agent'>('notes');
+  const [conversationHistorySlot, setConversationHistorySlot] = useState<HTMLDivElement | null>(null);
   const [folderForm, setFolderForm] = useState(false);
   const [versions, setVersions] = useState<NoteVersion[] | null>(null);
   const [selectionSnapshot, setSelectionSnapshot] = useState<SelectionSnapshot | null>(null);
   const [editorEpoch, setEditorEpoch] = useState(0);
   const [noteRefreshEpoch, setNoteRefreshEpoch] = useState(0);
-  const [recording, setRecording] = useState(false);
+  const [recordingMode, setRecordingMode] = useState<'attachment' | 'dictation' | null>(null);
+  const [recordingSource, setRecordingSource] = useState<'microphone' | 'tab'>('microphone');
+  const recording = recordingMode !== null;
   const [recorded, setRecorded] = useState<File | null>(null);
   const [recordingSeconds, setRecordingSeconds] = useState(0);
+  const [transcribing, setTranscribing] = useState(false);
   const editorRef = useRef<Editor | null>(null);
   const titleRef = useRef<HTMLInputElement>(null);
   const selectingNote = useRef(false);
@@ -216,9 +222,9 @@ function Workspace({ user, localMode, onLogout }: { user: User; localMode: boole
   useEffect(() => {
     if (!recording) return;
     const timer = setInterval(() => setRecordingSeconds((seconds) => seconds + 1), 1000);
-    const limit = setTimeout(() => { if (recorderRef.current?.state === 'recording') { recorderRef.current.stop(); setError('录音已达到 30 分钟上限，请先保存这段录音。'); } }, 30 * 60 * 1000);
+    const limit = setTimeout(() => { if (recorderRef.current?.state === 'recording') { recorderRef.current.stop(); setError(recordingMode === 'dictation' ? '语音输入已达到 30 分钟上限，已结束并尝试转写。' : '录音已达到 30 分钟上限，请先保存这段录音。'); } }, 30 * 60 * 1000);
     return () => { clearInterval(timer); clearTimeout(limit); };
-  }, [recording]);
+  }, [recording, recordingMode]);
   useEffect(() => () => { if (timerRef.current) clearTimeout(timerRef.current); if (recorderRef.current?.state === 'recording') recorderRef.current.stop(); streamRef.current?.getTracks().forEach((track) => track.stop()); }, []);
 
   const upsert = useCallback((note: Note) => {
@@ -412,28 +418,144 @@ function Workspace({ user, localMode, onLogout }: { user: User; localMode: boole
       if (activeIdRef.current !== noteId) throw new Error('笔记已经切换，请回到原笔记后重新插入附件。');
       editor.chain().focus().insertContentAt(editor.state.selection.to, kind === 'image' ? { type: 'image', attrs: { src: asset.url, alt: file.name, title: file.name } } : { type: 'audio', attrs: { src: asset.url, title: file.name } }).run();
       await flush(); setRecorded(null);
+      if (kind === 'audio') {
+        setTranscribing(true);
+        try {
+          const prepared = await prepareTranscriptionAudio(file);
+          const form = new FormData(); form.append('file', prepared);
+          const transcription = await request<{ text: string; model: string }>(`/api/assets/${asset.id}/transcription`, { method: 'POST', body: form });
+          const text = transcription.text.trim();
+          if (!text) { setError('未识别到语音内容，录音已保留。'); return; }
+          if (activeIdRef.current !== noteId) throw new Error('笔记已经切换，转写结果未插入。');
+          let position = -1;
+          editor.state.doc.descendants((node, pos) => { if (position < 0 && node.type.name === 'audio' && node.attrs.src === asset.url) position = pos; });
+          if (position < 0) throw new Error('未找到刚插入的录音，转写结果未保存。');
+          const nodeSize = editor.state.doc.nodeAt(position)?.nodeSize ?? 1;
+          editor.chain().insertContentAt(position + nodeSize, { type: 'paragraph', content: [{ type: 'text', text: `转写：${text}` }] }).run();
+          await flush();
+        } catch (reason) {
+          setError(`录音已保存，但自动转写失败：${errorMessage(reason)}`);
+        } finally {
+          setTranscribing(false);
+        }
+      }
     } catch (reason) { setError(errorMessage(reason)); } finally { setBusy(false); }
   }
-  async function startRecording() {
+  async function transcribeAudioNode(src: string, position: number | null, update: AudioTranscriptionUpdate) {
+    if (busy || recording || recorded || !active || active.deletedAt) { update({ busy: false }); return; }
+    if (!safeAssetUrl(src)) { update({ busy: false, status: '录音地址不可用' }); return; }
+    const editor = editorRef.current;
+    if (!editor) { update({ busy: false, status: '转写失败' }); return; }
+    const noteId = active.id;
+    setBusy(true); setTranscribing(true); setError('');
+    update({ busy: true, status: '正在转写…' });
+    try {
+      const response = await fetch(src, { credentials: 'same-origin' });
+      if (!response.ok) throw new Error(`读取录音失败（${response.status}），请稍后重试。`);
+      const prepared = await prepareTranscriptionAudio(await response.blob());
+      const form = new FormData(); form.append('file', prepared);
+      const transcription = await request<{ text: string; model: string }>(`/api/assets/${src.slice('/api/assets/'.length)}/transcription`, { method: 'POST', body: form });
+      const text = transcription.text.trim();
+      if (!text) {
+        update({ busy: false, status: '未识别到语音内容' });
+        setError('未识别到语音内容，原有内容未修改。');
+        return;
+      }
+      if (activeIdRef.current !== noteId) throw new Error('笔记已经切换，转写结果未保存。');
+      const doc = editor.state.doc;
+      let targetPosition: number | null = null;
+      if (position !== null && position >= 0) {
+        const candidate = doc.nodeAt(position);
+        if (candidate?.type.name === 'audio' && candidate.attrs.src === src) targetPosition = position;
+      }
+      if (targetPosition === null) {
+        let offset = 0;
+        for (let index = 0; index < doc.childCount; index++) {
+          const child = doc.child(index);
+          if (child.type.name === 'audio' && child.attrs.src === src) { targetPosition = offset; break; }
+          offset += child.nodeSize;
+        }
+      }
+      if (targetPosition === null) throw new Error('未找到对应录音，转写结果未保存。');
+      const node = doc.nodeAt(targetPosition);
+      if (!node || node.type.name !== 'audio') throw new Error('录音位置已变化，转写结果未保存。');
+      const nextPosition = targetPosition + node.nodeSize;
+      const nextNode = doc.nodeAt(nextPosition);
+      const hasTranscript = nextNode?.type.name === 'paragraph' && nextNode.textContent.startsWith('转写：');
+      const paragraph = { type: 'paragraph', content: [{ type: 'text', text: `转写：${text}` }] };
+      if (hasTranscript && nextNode) editor.chain().insertContentAt({ from: nextPosition, to: nextPosition + nextNode.nodeSize }, paragraph).run();
+      else editor.chain().insertContentAt(nextPosition, paragraph).run();
+      await flush();
+      update({ busy: false, status: hasTranscript ? '已更新转写' : '已转写' });
+    } catch (reason) {
+      update({ busy: false, status: '转写失败' });
+      setError(`录音转写失败：${errorMessage(reason)}`);
+    } finally { setTranscribing(false); setBusy(false); }
+  }
+  async function transcribeDictation(file: File) {
+    const editor = editorRef.current;
+    const noteId = activeIdRef.current;
+    if (!editor || !noteId) { setRecorded(file); setError('当前没有打开的笔记，语音输入录音尚未保存。'); return; }
+    setBusy(true); setTranscribing(true);
+    try {
+      const prepared = await prepareTranscriptionAudio(file);
+      const form = new FormData(); form.append('file', prepared);
+      const transcription = await request<{ text: string; model: string }>('/api/transcription', { method: 'POST', body: form });
+      const text = transcription.text.trim();
+      if (!text) { setError('未识别到语音内容，未插入文字。'); return; }
+      if (activeIdRef.current !== noteId) { setError('笔记已经切换，语音输入结果未插入。'); return; }
+      editor.chain().focus().insertContent(text).run();
+      await flush();
+    } catch (reason) {
+      setRecorded(file);
+      setError(`语音输入失败：${errorMessage(reason)} 录音尚未保存，可点击“保存到笔记”保留录音。`);
+    } finally { setTranscribing(false); setBusy(false); }
+  }
+  async function startRecording(mode: 'attachment' | 'dictation' = 'attachment', source: 'microphone' | 'tab' = 'microphone') {
     if (busy || recording || recorded || !active) return;
     setBusy(true);
     try {
-      if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') throw new Error('当前环境不支持麦克风录制，仍可上传已有录音文件。');
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      streamRef.current = stream;
+      let capture: MediaStream;
+      if (source === 'tab') {
+        if (!navigator.mediaDevices?.getDisplayMedia || typeof MediaRecorder === 'undefined') throw new Error(localMode ? '当前环境不支持录制屏幕或系统声音，仍可上传已有录音文件。' : '当前环境不支持录制标签页声音，仍可上传已有录音文件。');
+        capture = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: true });
+        if (!capture.getAudioTracks().length) {
+          capture.getTracks().forEach((track) => track.stop());
+          throw new Error(localMode ? '未获得系统声音。请选择屏幕或窗口并允许共享音频（Windows 支持系统声音回环；macOS 需要系统共享选择器支持的版本）。' : '未获得标签页音频。请在共享弹窗中选择“此浏览器标签页”，并勾选共享标签页音频。');
+        }
+      } else {
+        if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') throw new Error('当前环境不支持麦克风录制，仍可上传已有录音文件。');
+        capture = await navigator.mediaDevices.getUserMedia({ audio: true });
+      }
+      streamRef.current = capture;
+      const audioStream = source === 'tab' ? new MediaStream(capture.getAudioTracks()) : capture;
       const mime = ['audio/webm;codecs=opus', 'audio/mp4', 'audio/ogg;codecs=opus'].find((candidate) => MediaRecorder.isTypeSupported(candidate));
-      const recorder = new MediaRecorder(stream, mime ? { mimeType: mime } : undefined);
+      const recorder = new MediaRecorder(audioStream, mime ? { mimeType: mime } : undefined);
       const chunks: BlobPart[] = [];
       recorder.ondataavailable = (event) => { if (event.data.size) chunks.push(event.data); };
       recorder.onstop = () => {
-        stream.getTracks().forEach((track) => track.stop()); streamRef.current = null; setRecording(false);
+        capture.getTracks().forEach((track) => track.stop()); streamRef.current = null; recorderRef.current = null; setRecordingMode(null);
         const type = recorder.mimeType.split(';')[0] || 'audio/webm';
         const extension = type === 'audio/mp4' ? 'm4a' : type === 'audio/ogg' ? 'ogg' : 'webm';
-        if (chunks.length) setRecorded(new File(chunks, `录音-${new Date().toISOString().replaceAll(':', '-')}.${extension}`, { type }));
+        if (!chunks.length) {
+          if (mode === 'dictation') setError('没有采集到语音内容，未插入文字。');
+          return;
+        }
+        const file = new File(chunks, `${mode === 'dictation' ? '语音输入' : '录音'}-${new Date().toISOString().replaceAll(':', '-')}.${extension}`, { type });
+        if (mode === 'dictation') void transcribeDictation(file);
+        else setRecorded(file);
       };
-      recorder.onerror = () => { setError('录音被中断，已采集片段会保留为待保存录音。'); if (recorder.state !== 'inactive') recorder.stop(); };
-      recorderRef.current = recorder; setRecordingSeconds(0); setRecording(true); recorder.start(1000);
-    } catch (reason) { streamRef.current?.getTracks().forEach((track) => track.stop()); streamRef.current = null; setError(reason instanceof DOMException && reason.name === 'NotAllowedError' ? '未取得麦克风权限。可以在系统设置中允许，或直接上传录音文件。' : errorMessage(reason)); } finally { setBusy(false); }
+      recorder.onerror = () => { setError(mode === 'dictation' ? '语音输入被中断，未插入文字。' : '录音被中断，已采集片段会保留为待保存录音。'); if (recorder.state !== 'inactive') recorder.stop(); };
+      recorderRef.current = recorder; setRecordingSeconds(0); setRecordingSource(source); setRecordingMode(mode); recorder.start(1000);
+    } catch (reason) {
+      streamRef.current?.getTracks().forEach((track) => track.stop()); streamRef.current = null;
+      const message = source === 'tab'
+        ? localMode
+          ? '未授予屏幕或系统音频共享权限。请在系统弹窗中选择来源并允许共享音频；也可以直接上传录音文件。'
+          : '未授予标签页或屏幕音频共享权限。请在弹窗中选择“此浏览器标签页”，并勾选共享标签页音频；也可以直接上传录音文件。'
+        : '未取得麦克风权限。可以在系统设置中允许，或直接上传录音文件。';
+      setError(reason instanceof DOMException && reason.name === 'NotAllowedError' ? message : errorMessage(reason));
+    } finally { setBusy(false); }
   }
   async function acceptProposal(proposal: Proposal) {
     if (!active || busy || active.id !== proposal.noteId) throw new Error('请先打开参考笔记，再确认修改。');
@@ -506,6 +628,11 @@ function Workspace({ user, localMode, onLogout }: { user: User; localMode: boole
     {libraryOpen && <LibraryWorkspace folders={folders} onClose={closeLibrary} onOpenNote={id => { closeLibrary(); void selectNote({ id, deletedAt: null }); }} />}
     <aside className="sidebar" aria-label="笔记导航">
       <div className="workspace-brand"><div className="wordmark"><span className="brand-symbol">澄</span><span>澄记</span></div><span className="personal-badge">个人空间</span><button className="icon-button mobile-close" aria-label="关闭导航" onClick={() => setSidebarOpen(false)}><X size={18} /></button></div>
+      <div className="sidebar-scope" role="tablist" aria-label="侧栏视图">
+        <button id="sidebar-tab-notes" type="button" role="tab" aria-selected={sidebarScope === 'notes'} aria-controls="sidebar-notes-panel" tabIndex={sidebarScope === 'notes' ? 0 : -1} onClick={() => setSidebarScope('notes')}><FilePlus2 size={15} /><span>笔记</span></button>
+        <button id="sidebar-tab-agent" type="button" role="tab" aria-selected={sidebarScope === 'agent'} aria-controls="sidebar-agent-panel" tabIndex={sidebarScope === 'agent' ? 0 : -1} onClick={() => { setSidebarScope('agent'); setSidebarOpen(true); }}><MessageSquare size={15} /><span>AI 对话</span></button>
+      </div>
+      {sidebarScope === 'notes' ? <div id="sidebar-notes-panel" role="tabpanel" aria-labelledby="sidebar-tab-notes" className="sidebar-notes-panel">
       <button className="new-note-button" disabled={busy || recording || Boolean(recorded)} onClick={() => void createNote()}><Plus size={18} />新建笔记</button>
       <div className="search-box"><Search size={16} /><input aria-label="搜索笔记" placeholder="搜索笔记内容" value={query} onChange={(event) => setQuery(event.target.value)} /></div>
       <nav className="main-nav" aria-label="笔记分类">{([{ key: 'all', label: '全部笔记', icon: FilePlus2 }, { key: 'starred', label: '我的收藏', icon: Star }, { key: 'trash', label: '回收站', icon: Trash2 }] as const).map(({ key, label, icon: Icon }) => <button key={key} className={view === key ? 'nav-item selected' : 'nav-item'} disabled={busy} onClick={() => void changeView(key)}><Icon size={17} /><span>{label}</span></button>)}</nav>
@@ -520,6 +647,7 @@ function Workspace({ user, localMode, onLogout }: { user: User; localMode: boole
       {selectionMode && <section className="batch-controls" aria-label="批量整理笔记"><label className="batch-select-all"><input type="checkbox" aria-label="选择本页笔记" checked={filtered.length > 0 && filtered.slice(0, 100).every(note => selected.has(note.id))} disabled={busy || loading} onChange={event => setSelected(event.target.checked ? new Set(filtered.slice(0, 100).map(note => note.id)) : new Set())} />已选 {selected.size} 项（最多 100 项）</label>{view !== 'trash' && <><select aria-label="批量移动目标" value={batchFolder} disabled={busy} onChange={event => setBatchFolder(event.target.value)}><option value="">未分类</option>{folderEntries.map(({ folder }) => <option key={folder.id} value={folder.id}>{folderPath(folders, folder.id).map(item => item.name).join(' / ')}</option>)}</select><button className="secondary-button" disabled={busy || !selected.size} onClick={() => void organizeSelection('move')}>移动所选</button></>}<button className="secondary-button" disabled={busy || !selected.size} onClick={() => void organizeSelection(view === 'trash' ? 'restore' : 'trash')}>{view === 'trash' ? '恢复所选' : '回收所选'}</button></section>}
       {batchResult && <p className="batch-result" role="status">{batchResult}</p>}
       <div className="note-list" aria-label="笔记列表">{loading ? <p className="sidebar-hint">正在读取笔记…</p> : filtered.length ? filtered.map(note => <div className="selectable-note" key={note.id}>{selectionMode && <input type="checkbox" aria-label={`选择笔记 ${note.title}`} checked={selected.has(note.id)} disabled={busy || (!selected.has(note.id) && selected.size >= 100)} onChange={event => setSelected(current => { const next = new Set(current); if (event.target.checked) next.add(note.id); else next.delete(note.id); return next; })} />}<button className={`note-list-item ${active?.id === note.id ? 'selected' : ''}`} disabled={busy} onClick={() => void selectNote(note)}><span className="note-item-title">{note.starred && <Star size={12} fill="currentColor" />}{note.title}</span><span className="note-item-preview">{documentToText(note.document).slice(0, 64) || '还没有正文'}</span><time dateTime={note.updatedAt}>{relativeDate(note.updatedAt)}</time></button></div>) : <p className="sidebar-hint">{query ? '没有找到匹配的笔记。' : view === 'trash' ? '没有已删除的笔记。' : '这里还没有笔记。'}</p>}{!loading && hasMore && <button className="load-more-notes text-button" disabled={busy || loadingMore} onClick={() => void loadMore()}>{loadingMore ? '正在加载…' : '加载更多笔记'}</button>}</div>
+      </div> : <div id="sidebar-agent-panel" ref={setConversationHistorySlot} className="sidebar-conversations-slot" role="tabpanel" aria-labelledby="sidebar-tab-agent" />}
       <div className="sidebar-footer"><div className="user-avatar">{(user.name || user.email).slice(0, 1)}</div><div className="user-name"><strong>{user.name || '我的空间'}</strong><span>{localMode ? '仅保存在本机' : '私人笔记'}</span></div>{localMode ? <button className="text-button" onClick={() => setModelSettings(true)}>模型设置</button> : <button className="icon-button" title="退出登录" aria-label="退出登录" onClick={() => void logout()}><LogOut size={16} /></button>}</div>
     </aside>
     <main className="note-workspace">
@@ -532,16 +660,16 @@ function Workspace({ user, localMode, onLogout }: { user: User; localMode: boole
           <div className="document-meta"><time dateTime={active.updatedAt}>更新于 {relativeDate(active.updatedAt)}</time><span>{documentToText(draftRef.current.document).length} 字</span><div className="document-meta-actions"><button className={active.starred ? 'icon-button starred' : 'icon-button'} aria-label={active.starred ? '取消收藏' : '收藏笔记'} title={active.starred ? '取消收藏' : '收藏笔记'} disabled={blocked} onClick={() => void mutateNote({ starred: !active.starred })}><Star size={16} fill={active.starred ? 'currentColor' : 'none'} /></button><button className="icon-button" aria-label="导出笔记 JSON" title="导出笔记 JSON，附件不含在文件内" disabled={busy} onClick={() => void exportNote()}><Download size={16} /></button>{!active.deletedAt && <button className="icon-button" aria-label="移入回收站" title="移入回收站" disabled={busy} onClick={() => void trashNote()}><Trash2 size={16} /></button>}</div></div>
           {active.deletedAt ? <><div className="trash-banner"><span>这份笔记已删除，恢复后可以继续编辑。</span><button className="secondary-button" disabled={busy} onClick={() => void restoreNote(active)}>恢复笔记</button><button className="text-button danger-action" disabled={busy} onClick={() => setDeleteConfirmation(active.id)}>永久删除笔记</button></div>{deleteConfirmation === active.id && <div className="permanent-delete-confirmation" role="alert"><p>永久删除「{active.title}」及其版本记录？这项操作无法撤回，附件不会随之删除。</p><div><button className="secondary-button danger-action" disabled={busy} onClick={() => void permanentlyDelete(active)}>确认永久删除</button><button className="text-button" disabled={busy} onClick={() => setDeleteConfirmation(null)}>取消永久删除</button></div></div>}</> : <label className="move-folder">存放位置<select aria-label="移动到文件夹" value={active.folderId ?? ''} disabled={busy} onChange={(event) => void mutateNote({ folderId: event.target.value || null })}><option value="">未分类</option>{folderEntries.map(({ folder }) => <option value={folder.id} key={folder.id}>{folderPath(folders, folder.id).map(item => item.name).join(' / ')}</option>)}</select></label>}
           {saveError && <div className="save-error" role="alert"><p>{saveError}</p><div><button className="secondary-button" disabled={busy} onClick={() => { enqueue(); void queueRef.current?.retry().catch((reason: unknown) => setSaveError(errorMessage(reason))); }}>重试保存</button><button className="secondary-button" disabled={busy} onClick={() => void saveCopy()}>另存为新笔记</button></div></div>}
-          <NoteEditor key={`${active.id}:${editorEpoch}`} document={active.document} disabled={blocked} onChange={(document) => changed({ document })} onReady={onEditorReady} />
+          <NoteEditor key={`${active.id}:${editorEpoch}`} document={active.document} disabled={blocked} onChange={(document) => changed({ document })} onReady={onEditorReady} onTranscribeAudio={({ src, position, update }) => void transcribeAudioNode(src, position, update)} voiceInput={active.deletedAt ? undefined : { active: recordingMode === 'dictation', disabled: busy || Boolean(recorded) || (recording && recordingMode !== 'dictation'), seconds: recordingSeconds, onToggle: () => { if (recordingMode === 'dictation') recorderRef.current?.stop(); else void startRecording('dictation'); } }} />
           {!active.deletedAt && <button type="button" className="text-button" disabled={busy || recording || Boolean(recorded)} onMouseDown={event => event.preventDefault()} onClick={() => void startSelectionEdit()}><Sparkles size={15} />局部编辑所选内容块</button>}
           {selectionSnapshot?.noteId === active.id && !active.deletedAt && <SelectionEditing key={`${selectionSnapshot.noteId}:${selectionSnapshot.baseRevision}:${JSON.stringify(selectionSnapshot.anchors.map(anchor => anchor.path))}`} snapshot={selectionSnapshot} onGenerate={generateSelection} onAccept={acceptSelection} onClose={() => setSelectionSnapshot(null)} />}
-          {!active.deletedAt && <div className="insert-toolbar"><button className="text-button" disabled={busy || recording} onClick={() => imageInput.current?.click()}><ImagePlus size={16} />插入图片</button><button className="text-button" disabled={busy || recording} onClick={() => audioInput.current?.click()}><Upload size={16} />上传录音</button><button className={recording ? 'text-button recording' : 'text-button'} disabled={busy || Boolean(recorded)} onClick={() => recording ? recorderRef.current?.stop() : void startRecording()}>{recording ? <Square size={14} fill="currentColor" /> : <Mic size={16} />}{recording ? `结束录音 ${Math.floor(recordingSeconds / 60)}:${String(recordingSeconds % 60).padStart(2, '0')}` : '开始录音'}</button>{busy && <span className="muted"><Loader2 size={14} className="spin" />正在处理…</span>}</div>}
+          {!active.deletedAt && <div className="insert-toolbar"><button className="text-button" disabled={busy || recording} onClick={() => imageInput.current?.click()}><ImagePlus size={16} />插入图片</button><button className="text-button" disabled={busy || recording} onClick={() => audioInput.current?.click()}><Upload size={16} />上传录音</button><button className={recordingMode === 'attachment' && recordingSource === 'microphone' ? 'text-button recording' : 'text-button'} disabled={busy || Boolean(recorded) || (recording && !(recordingMode === 'attachment' && recordingSource === 'microphone'))} onClick={() => recordingMode === 'attachment' && recordingSource === 'microphone' ? recorderRef.current?.stop() : void startRecording('attachment', 'microphone')}>{recordingMode === 'attachment' && recordingSource === 'microphone' ? <Square size={14} fill="currentColor" /> : <Mic size={16} />}{recordingMode === 'attachment' && recordingSource === 'microphone' ? `结束录音 ${Math.floor(recordingSeconds / 60)}:${String(recordingSeconds % 60).padStart(2, '0')}` : '开始录音'}</button><button title={localMode ? '选择屏幕或窗口；Windows 可录制系统声音，macOS 15+ 使用系统选择器' : '在浏览器弹窗中选择另一个标签页，并勾选共享标签页音频'} className={recordingMode === 'attachment' && recordingSource === 'tab' ? 'text-button recording' : 'text-button'} disabled={busy || Boolean(recorded) || (recording && !(recordingMode === 'attachment' && recordingSource === 'tab'))} onClick={() => recordingMode === 'attachment' && recordingSource === 'tab' ? recorderRef.current?.stop() : void startRecording('attachment', 'tab')}>{recordingMode === 'attachment' && recordingSource === 'tab' ? <Square size={14} fill="currentColor" /> : <Monitor size={16} />}{recordingMode === 'attachment' && recordingSource === 'tab' ? `结束录音 ${Math.floor(recordingSeconds / 60)}:${String(recordingSeconds % 60).padStart(2, '0')}` : localMode ? '录制系统声音' : '录制标签页声音'}</button>{busy && <span className="muted"><Loader2 size={14} className="spin" />{transcribing ? '正在转写录音…' : '正在处理…'}</span>}</div>}
           {recorded && <div className="recording-draft"><div><Mic size={18} /><span>录音已停止，尚未上传</span><small>{(recorded.size / 1024).toFixed(0)} KB</small></div><button className="secondary-button" disabled={busy} onClick={() => void attach(recorded)}>保存到笔记</button><button className="text-button" disabled={busy} onClick={() => setRecorded(null)}>放弃</button></div>}
         </article><div className="document-bottom"><span>内容会自动保存到你的个人空间。</span><button className="text-button" disabled={busy} onClick={() => importInput.current?.click()}>导入笔记 JSON</button></div></div>
       </>}
       {!active && <button className="empty-import text-button" disabled={busy} onClick={() => importInput.current?.click()}><Upload size={15} />导入笔记 JSON</button>}
     </main>
-    <Assistant active={active} blocked={busy} onNoteChange={onNoteChange} onClose={() => setAssistantOpen(false)} beforeSend={async (noteId) => { if (noteId && activeIdRef.current === noteId) await flush(); }} onOpenNote={async (id) => { await selectNote({ id, deletedAt: null }); }} onSaveReply={saveReply} onAccept={acceptProposal} />
+    <Assistant active={active} blocked={busy} onNoteChange={onNoteChange} onClose={() => setAssistantOpen(false)} beforeSend={async (noteId) => { if (noteId && activeIdRef.current === noteId) await flush(); }} onOpenNote={async (id) => { await selectNote({ id, deletedAt: null }); }} onSaveReply={saveReply} onAccept={acceptProposal} historySlot={conversationHistorySlot} onShowHistory={() => { setSidebarScope('agent'); setSidebarOpen(true); }} onOpenAssistant={() => setAssistantOpen(true)} onCloseSidebar={() => setSidebarOpen(false)} />
     <input ref={imageInput} className="sr-only" type="file" accept="image/png,image/jpeg,image/webp,image/gif" aria-label="选择图片" onChange={(event) => { const file = event.target.files?.[0]; if (file) void attach(file); event.target.value = ''; }} />
     <input ref={audioInput} className="sr-only" type="file" accept="audio/*" aria-label="选择录音" onChange={(event) => { const file = event.target.files?.[0]; if (file) void attach(file); event.target.value = ''; }} />
     <input ref={importInput} className="sr-only" type="file" accept="application/json,.json" aria-label="选择笔记 JSON" onChange={(event) => { const file = event.target.files?.[0]; if (file) void importNote(file); event.target.value = ''; }} />

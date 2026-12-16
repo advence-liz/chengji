@@ -11,7 +11,14 @@ vi.mock('../apps/api/src/semantic-search.ts', async () => {
   return { semanticModel: 'fixture-text-model', semanticModelFiles: Object.fromEntries(['LICENSE', 'config.json', 'tokenizer.json', 'tokenizer_config.json', 'special_tokens_map.json', 'onnx/model_quantized.onnx'].map(path => [path, createHash('sha256').update(`semantic fixture ${path}`).digest('hex')])) };
 });
 
+vi.mock('../apps/api/src/transcription.ts', async () => {
+  const { createHash } = await import('node:crypto');
+  return { transcriptionModel: 'fixture-transcription-model', transcriptionModelFiles: Object.fromEntries(['LICENSE', 'config.json'].map(path => [path, createHash('sha256').update(`transcription fixture ${path}`).digest('hex')])) };
+});
+
 const modelFiles = ['LICENSE', 'config.json', 'tokenizer.json', 'tokenizer_config.json', 'special_tokens_map.json', 'onnx/model_quantized.onnx'];
+const transcriptionModelFiles = ['LICENSE', 'config.json'];
+const transcriptionFiles = ['transcription-worker.mjs', 'resources/licenses/transcription-runtime.txt', 'resources/transcription-runtime.json', 'resources/whisper-model/manifest.json', ...transcriptionModelFiles.map(path => `resources/whisper-model/${path}`)];
 const semanticFiles = ['semantic-worker.mjs', 'resources/licenses/semantic-runtime.txt', 'resources/semantic-runtime.json', 'resources/semantic-model/manifest.json', ...modelFiles.map(path => `resources/semantic-model/${path}`), 'node_modules/onnxruntime-node/package.json', 'node_modules/onnxruntime-node/dist/index.js', 'node_modules/onnxruntime-common/package.json', 'node_modules/onnxruntime-common/dist/cjs/index.js', ...semanticNativeFiles().map(path => `node_modules/onnxruntime-node/${path}`)];
 
 it('selects the MSVC keyring binary for Windows x64 only', async () => {
@@ -50,6 +57,16 @@ async function fixture(source: string) {
     inventory.push({ path, size: bytes.length, sha256: createHash('sha256').update(bytes).digest('hex') });
   }
   await writeFile(join(source, 'resources/semantic-runtime.json'), JSON.stringify({ version: 1, platform: process.platform, arch: process.arch, files: inventory }));
+  for (const path of transcriptionFiles) {
+    await mkdir(join(source, path, '..'), { recursive: true });
+    await writeFile(join(source, path), path.endsWith('manifest.json') ? JSON.stringify({ format: 'ai-notes-transcription-model', version: 1, model: 'fixture-transcription-model', license: 'MIT', files: Object.fromEntries(transcriptionModelFiles.map(file => [file, createHash('sha256').update(`transcription fixture ${file}`).digest('hex')])) }) : `transcription fixture ${path.replace('resources/whisper-model/', '')}`);
+  }
+  const transcriptionInventory = [];
+  for (const path of transcriptionFiles.filter(path => path !== 'resources/transcription-runtime.json')) {
+    const bytes = await readFile(join(source, path));
+    transcriptionInventory.push({ path, size: bytes.length, sha256: createHash('sha256').update(bytes).digest('hex') });
+  }
+  await writeFile(join(source, 'resources/transcription-runtime.json'), JSON.stringify({ version: 1, platform: process.platform, arch: process.arch, files: transcriptionInventory }));
 }
 async function tree(directory: string, prefix = ''): Promise<string[]> {
   const files: string[] = [];
@@ -75,8 +92,8 @@ it('stages the complete standalone runtime but never old project data, keys or u
   }
   try {
     await stageDesktop(source, target);
-    expect(await tree(target)).toEqual([...required, ...semanticFiles, 'package.json'].sort());
-    expect(JSON.parse(await readFile(join(target, 'package.json'), 'utf8'))).toMatchObject({ main: 'main.mjs', type: 'module', version: '0.1.0' });
+    expect(await tree(target)).toEqual([...required, ...semanticFiles, ...transcriptionFiles, 'package.json'].sort());
+    expect(JSON.parse(await readFile(join(target, 'package.json'), 'utf8'))).toMatchObject({ name: 'chengji-desktop', main: 'main.mjs', type: 'module', version: '0.1.0' });
     for (const name of required.filter(name => !name.endsWith('package.json'))) expect(await readFile(join(target, name), 'utf8')).toBe(`fixture ${name}`);
     await expect(stageDesktop(source, target)).rejects.toThrow();
   } finally { await rm(root, { recursive: true, force: true }); }
@@ -93,7 +110,7 @@ it('includes the offline semantic worker, independent dependencies, model and no
   } finally { await rm(root, { recursive: true, force: true }); }
 });
 
-it.each(['semantic-worker.mjs', 'resources/licenses/semantic-runtime.txt', 'resources/semantic-model/onnx/model_quantized.onnx', `node_modules/onnxruntime-node/${semanticNativeFiles()[1]}`])('refuses missing or modified offline semantic asset %s', async name => {
+it.each(['semantic-worker.mjs', 'resources/licenses/semantic-runtime.txt', 'resources/semantic-model/onnx/model_quantized.onnx', `node_modules/onnxruntime-node/${semanticNativeFiles()[1]}`, 'transcription-worker.mjs', 'resources/licenses/transcription-runtime.txt', 'resources/whisper-model/config.json'])('refuses missing or modified offline runtime asset %s', async name => {
   const root = await mkdtemp(join(tmpdir(), 'desktop-semantic-integrity-'));
   const source = join(root, 'build');
   try {
@@ -127,7 +144,7 @@ it.each(['wrong target', 'traversal', 'duplicate', 'omitted native', 'forged mod
   } finally { await rm(root, { recursive: true, force: true }); }
 });
 
-it.each(['main.mjs', 'resources/web/assets/index-AbCd1234.js', 'resources/postgres/pglite.wasm', `node_modules/@napi-rs/${binding}/keyring.${binding.slice('keyring-'.length)}.node`, 'semantic-worker.mjs', 'resources/semantic-model/onnx/model_quantized.onnx'])('rejects dangerous symlinks at %s', async name => {
+it.each(['main.mjs', 'resources/web/assets/index-AbCd1234.js', 'resources/postgres/pglite.wasm', `node_modules/@napi-rs/${binding}/keyring.${binding.slice('keyring-'.length)}.node`, 'semantic-worker.mjs', 'resources/semantic-model/onnx/model_quantized.onnx', 'transcription-worker.mjs', 'resources/whisper-model/config.json'])('rejects dangerous symlinks at %s', async name => {
   const root = await mkdtemp(join(tmpdir(), 'desktop-package-symlink-'));
   const source = join(root, 'build');
   try {

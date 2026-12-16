@@ -133,7 +133,7 @@ test('renders real Agent plan state separately from receipts and rebuilds it aft
   await expect(plan).toContainText('核对资料来源 · Agent 标记完成');
   await page.setViewportSize({width:390,height:844});
   expect(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth)).toBe(false);
-  await page.screenshot({path:testInfo.outputPath('task-plan-reopened-mobile.png'),fullPage:true});
+  await page.screenshot({path:testInfo.outputPath('plan-reopened-mobile.png'),fullPage:true});
 });
 
 test('persists original-task followups once and replays their event timeline after reload', async ({ page }) => {

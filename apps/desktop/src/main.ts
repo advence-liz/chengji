@@ -1,4 +1,4 @@
-import { app, BrowserWindow, dialog, ipcMain, Menu, protocol, session, type IpcMainInvokeEvent } from 'electron';
+import { app, BrowserWindow, desktopCapturer, dialog, ipcMain, Menu, protocol, session, type IpcMainInvokeEvent } from 'electron';
 import { fork, type ChildProcess } from 'node:child_process';
 import type { RuntimeSnapshot } from '../../../packages/agent/src/runtime-config.ts';
 import { createHash, randomUUID } from 'node:crypto';
@@ -6,7 +6,7 @@ import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { channels, type DirectoryBrowse, type LocalDiscoveryResult, type FileProposal, type FileRequest, type FileWorkerMessage } from './contracts.ts';
-import { assertOperationId, assertRelativeFile, desktopServiceUrl, desktopWorkerEnvironment, parseAgentRequest, parseDiscoveryRequest, parseFileProposal, resolveBundledAsset, trustedRenderer } from './security.ts';
+import { assertOperationId, assertRelativeFile, desktopServiceUrl, desktopWorkerEnvironment, displayMediaRequestAllowed, displayMediaStreams, parseAgentRequest, parseDiscoveryRequest, parseFileProposal, resolveBundledAsset, trustedRenderer } from './security.ts';
 import { installDesktopAuth } from './auth.ts';
 import { LocalRuntimeProcess } from './api-process.ts';
 import { AsyncEntry } from '@napi-rs/keyring';
@@ -15,7 +15,10 @@ import { backupWorkspace, restoreWorkspace } from './workspace-transfer.ts';
 
 const transferArguments = process.argv.filter(argument => argument.startsWith('--ai-notes-workspace-'));
 const transferring = transferArguments.length > 0;
-app.setName('AI Notes');
+const explicitProfile = process.argv.some(argument => argument === '--user-data-dir' || argument.startsWith('--user-data-dir='));
+app.setName('Chengji');
+// Keep the historical directory name so existing local workspaces are not silently orphaned.
+if (!explicitProfile) app.setPath('userData', path.join(app.getPath('appData'), 'AI Notes'));
 const here = path.dirname(fileURLToPath(import.meta.url));
 const development = process.env.AI_NOTES_DESKTOP_DEV === '1';
 const serviceOrigin = process.env.AI_NOTES_DESKTOP_SERVICE_URL ? desktopServiceUrl(process.env.AI_NOTES_DESKTOP_SERVICE_URL) : development ? 'http://127.0.0.1:4318' : undefined;
@@ -282,6 +285,19 @@ app.whenReady().then(async () => {
   }
   await installProtocol(); installFileHandlers(); installModelHandlers();
   session.defaultSession.setPermissionRequestHandler((contents, permission, callback, details) => callback(permission === 'media' && trustedRenderer(details.requestingUrl || contents.getURL(), serviceOrigin)));
+  session.defaultSession.setDisplayMediaRequestHandler(async (request, callback) => {
+    if (!displayMediaRequestAllowed({ securityOrigin: request.securityOrigin, frameUrl: request.frame?.url ?? null, videoRequested: request.videoRequested, audioRequested: request.audioRequested, userGesture: request.userGesture }, serviceOrigin)) {
+      callback({});
+      return;
+    }
+    try {
+      const sources = await desktopCapturer.getSources({ types: ['screen'], thumbnailSize: { width: 0, height: 0 } });
+      if (!sources[0]) { callback({}); return; }
+      callback(displayMediaStreams(request, sources[0]) as Electron.Streams);
+    } catch {
+      callback({});
+    }
+  }, { useSystemPicker: process.platform === 'darwin' });
   Menu.setApplicationMenu(Menu.buildFromTemplate([
     ...(process.platform === 'darwin' ? [{ role: 'appMenu' as const }] : []),
     { label: '笔记', submenu: [{ label: '本地原文件工作台', accelerator: 'CmdOrCtrl+Shift+O', click: openFilesWindow }, { type: 'separator' }, { role: 'quit' }] },

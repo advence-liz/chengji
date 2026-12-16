@@ -61,8 +61,8 @@ const credential = keychainModel ? new AsyncEntry('app.ainotes.desktop', `deepse
 const startupTimeout = smokeStartupTimeout(process.env.AI_NOTES_DESKTOP_TEST_ARCH, process.arch);
 const expect = baseExpect.configure({ timeout: smokeAssertionTimeout(process.env.AI_NOTES_DESKTOP_TEST_ARCH, process.arch) });
 const options = {
-  executablePath: packaged ? join(packaged, 'Contents/MacOS/AI Notes') : electron as unknown as string,
-  args: [`--user-data-dir=${profile}`, ...(packaged ? [] : [join(root, 'apps/desktop/dist/main.mjs')])],
+  executablePath: packaged ? join(packaged, 'Contents/MacOS/Chengji') : electron as unknown as string,
+  args: [`--user-data-dir=${profile}`, '--use-fake-device-for-media-stream', ...(packaged ? [] : [join(root, 'apps/desktop/dist/main.mjs')])],
   env: { PATH: process.env.PATH ?? '', HOME: process.env.HOME ?? '', AI_NOTES_ENABLE_MODEL: paid ? '1' : '0', ...(paid && !keychainModel ? { DEEPSEEK_API_KEY: process.env.DEEPSEEK_API_KEY! } : {}), LANGSMITH_TRACING: 'false', LANGSMITH_TRACING_V2: 'false', LANGCHAIN_TRACING_V2: 'false', OTEL_ENABLED: 'false', LANGSMITH_OTEL_ENABLED: 'false', LANGCHAIN_OTEL_ENABLED: 'false' },
   timeout: startupTimeout,
 };
@@ -191,6 +191,20 @@ try {
   expect(JSON.parse(scriptResult.valueJson)).toEqual({total:42,process:'undefined',fetch:'undefined'});
   expect(scriptResult.files).toEqual([{name:'result.csv',mime:'text/csv',text:'total\n42'}]);
   checks.push('packaged document extraction worker reads a real PDF through the library UI and packaged QuickJS worker executes without host process or network access');
+  const transcriptionProbe = await page.evaluate(async () => {
+    const wave = new Uint8Array(16044);
+    const view = new DataView(wave.buffer);
+    wave.set([82, 73, 70, 70], 0); view.setUint32(4, wave.length - 8, true); wave.set([87, 65, 86, 69], 8);
+    wave.set([102, 109, 116, 32], 12); view.setUint32(16, 16, true); view.setUint16(20, 1, true); view.setUint16(22, 1, true);
+    view.setUint32(24, 8000, true); view.setUint32(28, 16000, true); view.setUint16(32, 2, true); view.setUint16(34, 16, true);
+    wave.set([100, 97, 116, 97], 36); view.setUint32(40, 16000, true);
+    const form = new FormData(); form.append('file', new File([wave], 'silence.wav', { type: 'audio/wav' }));
+    const response = await fetch('/api/transcription', { method: 'POST', body: form });
+    return { status: response.status, body: await response.json() };
+  });
+  expect(transcriptionProbe.status, JSON.stringify(transcriptionProbe.body)).toBe(200);
+  expect(transcriptionProbe.body).toEqual({ text: '', model: expect.stringContaining('whisper-small') });
+  checks.push('packaged offline Whisper model and worker transcribe a silent WAV without remote API, Docker or host ffmpeg');
   await page.getByRole('button', { name: '新建笔记', exact: true }).click();
   await page.getByRole('textbox', { name: '笔记标题' }).fill(`${title} 媒体`);
   const [imageChooser] = await Promise.all([
@@ -214,8 +228,30 @@ try {
   await audio.evaluate(async (element: HTMLAudioElement) => { await element.play(); });
   await expect.poll(() => audio.evaluate((element: HTMLAudioElement) => element.currentTime)).toBeGreaterThan(0);
   await audio.evaluate((element: HTMLAudioElement) => element.pause());
+  await expect(page.getByText('未识别到语音内容，录音已保留。', { exact: true })).toBeVisible({ timeout: startupTimeout });
+  await page.locator('.note-audio-block').getByRole('button', { name: '转写录音', exact: true }).click();
+  await expect(page.getByText('未识别到语音内容，原有内容未修改。', { exact: true })).toBeVisible({ timeout: startupTimeout });
+  await expect(page.getByRole('button', { name: '录制系统声音', exact: true })).toBeVisible();
   await expect(page.getByText('已保存', { exact: true })).toBeVisible();
-  checks.push('bundled editor displays an uploaded image and actually plays uploaded WAV audio');
+  checks.push('bundled editor displays an uploaded image, actually plays uploaded WAV audio, keeps silence without fabricated text after in-app decoding and manual asset retranscription, and exposes desktop system-audio capture');
+  await page.getByRole('button', { name: '新建笔记', exact: true }).click();
+  await page.getByRole('textbox', { name: '笔记标题' }).fill(`${title} 录音`);
+  await page.getByRole('button', { name: '开始录音', exact: true }).click();
+  await expect(page.getByRole('button', { name: /^结束录音 0:0[1-9]/ })).toBeVisible({ timeout: startupTimeout });
+  await page.getByRole('button', { name: /^结束录音/ }).click();
+  await expect(page.getByText('录音已停止，尚未上传', { exact: true })).toBeVisible();
+  await page.getByRole('button', { name: '保存到笔记', exact: true }).click();
+  const recordedAudio = page.locator('.note-prose audio');
+  await expect(recordedAudio).toBeVisible();
+  await expect(page.getByRole('button', { name: '录制系统声音', exact: true })).toBeEnabled({ timeout: startupTimeout });
+  const recordingAlerts = await page.locator('[role=alert]').allInnerTexts();
+  expect(recordingAlerts.filter(text => text.includes('转写失败'))).toEqual([]);
+  const recordingBody = await page.getByRole('textbox', { name: '笔记正文' }).innerText();
+  if (!recordingBody.includes('转写：')) await expect(page.getByText('未识别到语音内容，录音已保留。', { exact: true })).toBeVisible();
+  await recordedAudio.evaluate(async (element: HTMLAudioElement) => { await element.play(); });
+  await expect.poll(() => recordedAudio.evaluate((element: HTMLAudioElement) => element.currentTime)).toBeGreaterThan(0);
+  await recordedAudio.evaluate((element: HTMLAudioElement) => element.pause());
+  checks.push('packaged microphone capture, WAV preparation and offline transcription complete through the real Electron media permission path');
   await page.keyboard.press('ControlOrMeta+k');
   const lookup = page.getByRole('dialog', { name: '快速查找笔记' });
   const search = lookup.getByRole('combobox', { name: '搜索所有笔记' });

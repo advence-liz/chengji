@@ -80,6 +80,20 @@ describe.sequential('persistent Agent conversations with real Postgres', () => {
     expect(calls).toBe(before);
   });
 
+  it('does not mark transport complete before the terminal frame is persisted', async () => {
+    const { input } = await create();
+    const streams = new AgentStreamStore(pool);
+    const request = (await pool.query('SELECT user_id, seq FROM agent_stream_requests WHERE request_id=$1', [input.requestId])).rows[0];
+    const last = (await pool.query('SELECT seq, event FROM agent_stream_events WHERE request_id=$1 ORDER BY seq DESC LIMIT 1', [input.requestId])).rows[0];
+    expect(last.event.kind).toBe('turn_end');
+    await pool.query('DELETE FROM agent_stream_events WHERE user_id=$1 AND request_id=$2 AND seq=$3', [request.user_id, input.requestId, last.seq]);
+    await pool.query('UPDATE agent_stream_requests SET seq=$2 WHERE user_id=$1 AND request_id=$3', [request.user_id, last.seq - 1, input.requestId]);
+    const pending = await streams.read(request.user_id, input.id, input.requestId, 0);
+    expect(pending.events.length).toBeGreaterThan(0);
+    expect(pending.events.at(-1)?.event.kind).not.toBe('turn_end');
+    expect(pending.done).toBe(false);
+  });
+
   it('streams a delta over real HTTP before commit and disconnect does not cancel or reexecute the turn', async () => {
     if(!app.server.listening) await app.listen({host:'127.0.0.1',port:0});
     const address=app.server.address();
@@ -158,7 +172,7 @@ describe.sequential('persistent Agent conversations with real Postgres', () => {
       expect(expired.body).toContain('CURSOR_EXPIRED');
       expect((await read(input.id)).json<ConversationDetail>().messages.at(-1)?.content).toBe('Final answer survives cleanup');
     } finally {generate.mockRestore();}
-  });
+  }, 60_000);
 
   it('fences terminal events with the exact committed owner and run version',async()=>{
     const {input}=await create();

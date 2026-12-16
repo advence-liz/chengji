@@ -23,7 +23,7 @@ if (packagedApp && (!path.isAbsolute(packagedApp) || !packagedApp.endsWith('.app
 const serviceOrigin = process.env.AI_NOTES_DESKTOP_SERVICE_URL ?? (development ? 'http://127.0.0.1:4318' : 'http://127.0.0.1:4317');
 const startupTimeout = smokeStartupTimeout(process.env.AI_NOTES_DESKTOP_TEST_ARCH, process.arch);
 const expect = baseExpect.configure({ timeout: smokeAssertionTimeout(process.env.AI_NOTES_DESKTOP_TEST_ARCH, process.arch) });
-const launchOptions = { executablePath: packagedApp ? path.join(packagedApp, 'Contents/MacOS/AI Notes') : electron as unknown as string, args: [`--user-data-dir=${profile}`, ...(packagedApp ? [] : [path.join(project, 'dist/main.mjs')]), ...(web ? [] : ['--local-files'])], env: { PATH: process.env.PATH ?? '', HOME: process.env.HOME ?? '', AI_NOTES_DESKTOP_SERVICE_URL: serviceOrigin, AI_NOTES_ENABLE_MODEL: '0', AI_NOTES_DESKTOP_DEV: development ? '1' : '0', LANGSMITH_TRACING: 'false', LANGCHAIN_TRACING_V2: 'false' }, timeout: startupTimeout };
+const launchOptions = { executablePath: packagedApp ? path.join(packagedApp, 'Contents/MacOS/Chengji') : electron as unknown as string, args: [`--user-data-dir=${profile}`, ...(packagedApp ? [] : [path.join(project, 'dist/main.mjs')]), ...(web ? [] : ['--local-files'])], env: { PATH: process.env.PATH ?? '', HOME: process.env.HOME ?? '', AI_NOTES_DESKTOP_SERVICE_URL: serviceOrigin, AI_NOTES_ENABLE_MODEL: '0', AI_NOTES_DESKTOP_DEV: development ? '1' : '0', LANGSMITH_TRACING: 'false', LANGCHAIN_TRACING_V2: 'false' }, timeout: startupTimeout };
 const application = await _electron.launch(launchOptions);
 try {
   expect(await application.evaluate(({ app }) => app.getPath('userData'))).toBe(profile);

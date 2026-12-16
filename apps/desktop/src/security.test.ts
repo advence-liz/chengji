@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { assertOperationId, desktopServiceUrl, desktopWorkerEnvironment, parseAgentRequest, parseFileProposal, resolveBundledAsset, trustedRenderer } from './security.ts';
+import { assertOperationId, desktopServiceUrl, desktopWorkerEnvironment, displayMediaRequestAllowed, displayMediaStreams, parseAgentRequest, parseFileProposal, resolveBundledAsset, trustedRenderer } from './security.ts';
 
 describe('desktop trust boundary', () => {
   it('passes only the chosen provider credential into the isolated worker and disables all tracing', () => {
@@ -58,6 +58,24 @@ describe('desktop trust boundary', () => {
   it('only accepts opaque operation identifiers', () => {
     expect(assertOperationId('239ab410-2222-4444-8888-aabbccddeeff')).toBe('239ab410-2222-4444-8888-aabbccddeeff');
     expect(() => assertOperationId('../operation')).toThrow();
+  });
+  it('allows display media only for trusted renderer user gestures requesting video', () => {
+    const base = { securityOrigin: 'app://notes', frameUrl: 'app://notes/', videoRequested: true, audioRequested: true, userGesture: true };
+    expect(displayMediaRequestAllowed(base)).toBe(true);
+    expect(displayMediaRequestAllowed({ ...base, userGesture: false })).toBe(false);
+    expect(displayMediaRequestAllowed({ ...base, videoRequested: false })).toBe(false);
+    expect(displayMediaRequestAllowed({ ...base, frameUrl: 'https://untrusted.example/' })).toBe(false);
+    expect(displayMediaRequestAllowed({ ...base, frameUrl: null })).toBe(false);
+    expect(displayMediaRequestAllowed(base, 'https://notes.example.test')).toBe(false);
+    expect(displayMediaRequestAllowed({ securityOrigin: 'https://notes.example.test', frameUrl: 'https://notes.example.test/', videoRequested: true, audioRequested: true, userGesture: true }, 'https://notes.example.test')).toBe(true);
+  });
+  it('captures system audio loopback only on Windows and otherwise grants video without fabricated audio', () => {
+    const source = { id: 'screen:1' };
+    expect(displayMediaStreams({ videoRequested: true, audioRequested: true }, source, 'win32')).toEqual({ video: source, audio: 'loopback' });
+    expect(displayMediaStreams({ videoRequested: true, audioRequested: true }, source, 'darwin')).toEqual({ video: source });
+    expect(displayMediaStreams({ videoRequested: true, audioRequested: true }, source, 'linux')).toEqual({ video: source });
+    expect(displayMediaStreams({ videoRequested: true, audioRequested: false }, source, 'win32')).toEqual({ video: source });
+    expect(displayMediaStreams({ videoRequested: false, audioRequested: true }, source, 'win32')).toEqual({});
   });
   it('keeps packaged assets inside the built web directory', () => {
     expect(resolveBundledAsset('/tmp/web/dist', '/')).toBe('/tmp/web/dist/index.html');

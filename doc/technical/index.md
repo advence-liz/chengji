@@ -14,7 +14,7 @@
 | API 与扩展 | 哪些接口可复用，如何新增能力而不绕过注册与授权？ | [API 与扩展](api-and-extension.md) |
 | 客户端 | Web、Desktop、Mobile、CLI 的入口、状态和数据位置有何不同？ | [客户端方案](clients.md) |
 | 工程与运维 | 如何以研发效率优先、发布完整验证两阶段交付，并核对环境、实包、备份和部署？ | [工程与交付](engineering-and-operations.md) |
-| 文档站 | 如何本地浏览、构建、检查链接，并准备项目子路径部署？ | [文档与私有交付](documentation-site.md) |
+| 文档站 | 如何本地浏览、构建、发布公开 GitHub Pages 并检查链接与子路径？ | [文档站与公开构建](documentation-site.md) |
 
 ## 四条设计约束贯穿所有模块
 

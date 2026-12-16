@@ -1,6 +1,7 @@
 import { backgroundTaskRequest, conversationRequest, conversationView, recordedTurn, type PendingTurn } from './conversation-send';
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
-import { ArrowUp, Brain, Check, ChevronLeft, ChevronRight, Clock3, FilePlus2, History, Loader2, MessageSquare, PanelRightClose, Pencil, Plus, RefreshCw, Settings2, Sparkles, Trash2, X } from 'lucide-react';
+import { createPortal } from 'react-dom';
+import { ArrowUp, AudioLines, Brain, Check, ChevronRight, Clock3, FilePlus2, History, Loader2, MessageSquare, PanelRightClose, Pencil, Plus, RefreshCw, Settings2, Sparkles, Square, Trash2, X } from 'lucide-react';
 import type { Conversation, ConversationDetail, ConversationMessage, ConversationPage, Note, Proposal } from '../../../packages/core/src/index';
 import { ApiError, errorMessage, request } from './api';
 import { documentToText } from '../../../packages/core/src/index';
@@ -17,6 +18,7 @@ import { AgentStreamReply } from './stream-reply';
 import { SafeMarkdown } from './markdown';
 import { ScheduleVerificationCard } from './schedule-verification';
 import type { BackgroundTask } from '../../../packages/core/src/tasks';
+import { prepareTranscriptionAudio } from './transcription-audio';
 
 type Context = { id: string; title: string } | null;
 type Props = {
@@ -28,6 +30,10 @@ type Props = {
   onOpenNote(id: string): Promise<void>;
   onSaveReply(conversationId: string, messageId: string): Promise<void>;
   onAccept(proposal: Proposal): Promise<void>;
+  historySlot: HTMLElement | null;
+  onShowHistory(): void;
+  onOpenAssistant(): void;
+  onCloseSidebar(): void;
 };
 const time = (value: string) => new Intl.DateTimeFormat('zh-CN', { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }).format(new Date(value));
 function selectedConversation() {
@@ -38,11 +44,10 @@ function remember(id: string | null) {
   window.history.replaceState(null, '', `${window.location.pathname}${window.location.search}${id ? `#conversation=${id}` : ''}`);
 }
 
-export function Assistant({ active, blocked, onClose, beforeSend, onNoteChange, onOpenNote, onSaveReply, onAccept }: Props) {
+export function Assistant({ active, blocked, onClose, beforeSend, onNoteChange, onOpenNote, onSaveReply, onAccept, historySlot, onShowHistory, onOpenAssistant, onCloseSidebar }: Props) {
   const [detail, setDetail] = useState<ConversationDetail | null>(null);
   const [conversations, setConversations] = useState<Conversation[]>([]);
   const [cursor, setCursor] = useState<string | null>(null);
-  const [historyOpen, setHistoryOpen] = useState(false);
   const [management, setManagement] = useState<{ conversation: Conversation; mode: 'rename' | 'delete'; title: string } | null>(null);
   const managing = useRef(false);
   const [extraView, setExtraView] = useState<'memory' | 'state' | 'archive' | 'skills' | 'tasks' | 'runtime' | null>(null);
@@ -83,6 +88,14 @@ export function Assistant({ active, blocked, onClose, beforeSend, onNoteChange, 
   const [posting, setPosting] = useState(false);
   const [error, setError] = useState('');
   const [input, setInput] = useState('');
+  const [voiceRecording, setVoiceRecording] = useState(false);
+  const [voiceTranscribing, setVoiceTranscribing] = useState(false);
+  const [voiceSeconds, setVoiceSeconds] = useState(0);
+  const voiceRecorder = useRef<MediaRecorder | null>(null);
+  const voiceStream = useRef<MediaStream | null>(null);
+  const voiceTextarea = useRef<HTMLTextAreaElement>(null);
+  const voiceTarget = useRef<{ id: string | null; version: number; value: string; start: number; end: number } | null>(null);
+  const voiceDisposed = useRef(false);
   const [newContext, setNewContext] = useState<Context | undefined>();
   const current = useRef<string | null>(null);
   const drafts = useRef(new Map<string, string>());
@@ -129,12 +142,12 @@ export function Assistant({ active, blocked, onClose, beforeSend, onNoteChange, 
     if (!id) return;
     void refresh(id).then(() => loadHistory()).catch(reason => { if (current.current === id) setError(reason instanceof ApiError ? reason.message : errorMessage(reason)); });
   }, [refresh, loadHistory]);
-  const open = useCallback(async (id: string) => {
+  const open = useCallback(async (id: string, preservePanel = false) => {
     stopReaders();
     const version = ++selection.current;
     fullTranscript.current = false;
     wantsFullTranscript.current = false;
-    current.current = id; remember(id); setHistoryOpen(false); setExtraView(null); setLoading(true); setPosting(false); setError('');
+    current.current = id; remember(id); if (!preservePanel) setExtraView(null); setLoading(true); setPosting(false); setError('');
     setContextNotes([]); setSkillId(null); setSkillPackageId(null); setAutoSkill(false); setMaterialScope('library'); setAllowWorkspaceWrites(false); setBackgroundMode(false); setBackgroundNotice(''); setManagement(null);
     setInput(drafts.current.get(id) ?? ''); setDetail(null);
     try {
@@ -148,10 +161,10 @@ export function Assistant({ active, blocked, onClose, beforeSend, onNoteChange, 
   useEffect(() => {
     let mounted = true;
     const restoredId = selectedConversation();
-    if (restoredId) void open(restoredId);
+    if (restoredId) void open(restoredId, true);
     void loadHistory().then((page) => {
       if (!mounted || restoredId || current.current) return;
-      if (page.items[0]) return open(page.items[0].id);
+      if (page.items[0]) return open(page.items[0].id, true);
       setLoading(false);
     }).catch((reason: unknown) => { if (mounted) { setError(errorMessage(reason)); if (!restoredId) setLoading(false); } });
     return () => { mounted = false; stopReaders(); ++selection.current; current.current = null; };
@@ -212,6 +225,109 @@ export function Assistant({ active, blocked, onClose, beforeSend, onNoteChange, 
   }, []);
   useEffect(() => { if (detail) notifyChanges(detail); }, [detail, notifyChanges]);
 
+  useEffect(() => {
+    if (!voiceRecording) return;
+    const timer = setInterval(() => setVoiceSeconds((seconds) => seconds + 1), 1000);
+    const limit = setTimeout(() => {
+      if (voiceRecorder.current?.state === 'recording') {
+        setError('语音输入已达到 30 分钟上限，已结束并尝试转写。');
+        voiceRecorder.current.stop();
+      }
+    }, 30 * 60 * 1000);
+    return () => { clearInterval(timer); clearTimeout(limit); };
+  }, [voiceRecording]);
+  useEffect(() => () => {
+    voiceDisposed.current = true;
+    const recorder = voiceRecorder.current;
+    if (recorder) {
+      recorder.onstop = null;
+      recorder.onerror = null;
+      if (recorder.state === 'recording') recorder.stop();
+    }
+    voiceStream.current?.getTracks().forEach((track) => track.stop());
+    voiceStream.current = null;
+    voiceRecorder.current = null;
+  }, []);
+  async function transcribeChatVoice(file: File) {
+    const target = voiceTarget.current;
+    setVoiceTranscribing(true);
+    try {
+      const prepared = await prepareTranscriptionAudio(file);
+      const form = new FormData(); form.append('file', prepared);
+      const transcription = await request<{ text: string; model: string }>('/api/transcription', { method: 'POST', body: form });
+      const text = transcription.text.trim();
+      if (!text) { setError('未识别到语音内容，未写入输入框。'); return; }
+      if (voiceDisposed.current) return;
+      const id = current.current;
+      if (!target || selection.current !== target.version || id !== target.id) {
+        setError('对话已切换，语音输入结果未写入输入框。');
+        return;
+      }
+      const currentValue = drafts.current.get(id ?? 'new') ?? '';
+      let start = currentValue.length; let end = currentValue.length;
+      if (target.value === currentValue) {
+        start = Math.min(target.start, currentValue.length);
+        end = Math.min(target.end, currentValue.length);
+      }
+      changeInput(`${currentValue.slice(0, start)}${text}${currentValue.slice(end)}`);
+      requestAnimationFrame(() => {
+        const textarea = voiceTextarea.current;
+        if (!textarea) return;
+        textarea.focus();
+        const position = start + text.length;
+        textarea.setSelectionRange(position, position);
+      });
+    } catch (reason) {
+      setError(`语音输入失败：${errorMessage(reason)}`);
+    } finally {
+      setVoiceTranscribing(false);
+    }
+  }
+  async function toggleVoiceInput() {
+    if (voiceTranscribing) return;
+    if (voiceRecording) { voiceRecorder.current?.stop(); return; }
+    if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') {
+      setError('当前环境不支持麦克风录制，仍可输入文字。');
+      return;
+    }
+    const id = current.current;
+    const version = selection.current;
+    const value = drafts.current.get(id ?? 'new') ?? '';
+    const textarea = voiceTextarea.current;
+    const start = textarea ? textarea.selectionStart : value.length;
+    const end = textarea ? textarea.selectionEnd : value.length;
+    try {
+      setError('');
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      if (voiceDisposed.current) { stream.getTracks().forEach((track) => track.stop()); return; }
+      voiceStream.current = stream;
+      const mime = ['audio/webm;codecs=opus', 'audio/mp4', 'audio/ogg;codecs=opus'].find((candidate) => MediaRecorder.isTypeSupported(candidate));
+      const recorder = new MediaRecorder(stream, mime ? { mimeType: mime } : undefined);
+      const chunks: BlobPart[] = [];
+      recorder.ondataavailable = (event) => { if (event.data.size) chunks.push(event.data); };
+      recorder.onstop = () => {
+        stream.getTracks().forEach((track) => track.stop());
+        voiceStream.current = null; voiceRecorder.current = null;
+        setVoiceRecording(false);
+        if (voiceDisposed.current) return;
+        const type = recorder.mimeType.split(';')[0] || 'audio/webm';
+        const extension = type === 'audio/mp4' ? 'm4a' : type === 'audio/ogg' ? 'ogg' : 'webm';
+        if (!chunks.length) { setError('没有采集到语音内容，未写入输入框。'); return; }
+        void transcribeChatVoice(new File(chunks, `语音输入-${new Date().toISOString().replaceAll(':', '-')}.${extension}`, { type }));
+      };
+      recorder.onerror = () => {
+        setError('语音输入被中断，未写入输入框。');
+        if (recorder.state !== 'inactive') recorder.stop();
+      };
+      voiceTarget.current = { id, version, value, start, end };
+      voiceRecorder.current = recorder;
+      setVoiceSeconds(0); setVoiceRecording(true); recorder.start(1000);
+    } catch (reason) {
+      voiceStream.current?.getTracks().forEach((track) => track.stop());
+      voiceStream.current = null;
+      setError(reason instanceof DOMException && reason.name === 'NotAllowedError' ? '未取得麦克风权限，仍可输入文字。' : `无法开始语音输入：${errorMessage(reason)}`);
+    }
+  }
   function changeInput(value: string) {
     if (!detail && newContext === undefined && !blocked && !loading) setNewContext(active);
     drafts.current.set(current.current ?? 'new', value); setInput(value);
@@ -219,7 +335,7 @@ export function Assistant({ active, blocked, onClose, beforeSend, onNoteChange, 
   function newConversation(withoutNote = false) {
     stopReaders();
     ++selection.current; current.current = null; fullTranscript.current = false; wantsFullTranscript.current = false; remember(null);
-    setDetail(null); setNewContext(withoutNote ? null : active); setInput(drafts.current.get('new') ?? ''); setHistoryOpen(false); setExtraView(null); setError(''); setLoading(false); setPosting(false);
+    setDetail(null); setNewContext(withoutNote ? null : active); setInput(drafts.current.get('new') ?? ''); setExtraView(null); setError(''); setLoading(false); setPosting(false);
     setContextNotes([]); setSkillId(null); setSkillPackageId(null); setAutoSkill(false); setMaterialScope('library'); setAllowWorkspaceWrites(false); setBackgroundMode(false); setBackgroundNotice(''); setManagement(null);
   }
   async function transmit(id: string, payload: PendingTurn, retry = false) {
@@ -340,6 +456,7 @@ export function Assistant({ active, blocked, onClose, beforeSend, onNoteChange, 
       if (mode === 'delete') {
         setConversations(previous => previous.filter(item => item.id !== conversation.id));
         if (current.current === conversation.id) newConversation(true);
+        onCloseSidebar();
       } else if (updated) {
         setConversations(previous => previous.map(item => item.id === updated.id ? { ...updated, noteTitle: item.noteTitle } : item));
         setDetail(previous => previous?.conversation.id === updated.id ? { ...previous, conversation: { ...updated, noteTitle: previous.conversation.noteTitle } } : previous);
@@ -349,20 +466,33 @@ export function Assistant({ active, blocked, onClose, beforeSend, onNoteChange, 
     finally { managing.current = false; setActionBusy(false); }
   }
   const busy = actionBusy || blocked;
-  return <aside className="assistant-panel" aria-label="AI 助手">
+  const voiceTime = `${Math.floor(voiceSeconds / 60)}:${String(voiceSeconds % 60).padStart(2, '0')}`;
+  const voiceLabel = voiceTranscribing ? '正在转写语音' : voiceRecording ? `结束语音输入 ${voiceTime}` : '语音输入';
+  const historyPanel = historySlot ? createPortal(<section className="conversation-history" aria-label="历史会话列表">
+    <header><h2>历史对话</h2><span className="conversation-history-count">{conversations.length} 个会话</span></header>
+    <p>对话会自动保存，随时回来继续。</p>
+    <div className="conversation-history-tools">
+      <button className="secondary-button" type="button" disabled={actionBusy} onClick={() => { onOpenAssistant(); newConversation(); onCloseSidebar(); }}><Plus size={14} />新建对话</button>
+      <button className="text-button" type="button" disabled={actionBusy} onClick={() => { setError(''); void loadHistory().catch(reason => setError(errorMessage(reason))); }}>刷新历史对话</button>
+    </div>
+    <div className="conversation-list">{conversations.map(item => <div className="conversation-history-row" key={item.id}><button className={`conversation-item ${detail?.conversation.id === item.id ? 'selected' : ''}`} disabled={actionBusy} onClick={() => { onOpenAssistant(); onCloseSidebar(); setManagement(null); void open(item.id); }}><MessageSquare size={16} /><span><strong>{item.title}</strong><small>{item.noteTitle ? `参考：${item.noteTitle}` : '独立对话'} · {time(item.updatedAt)}</small></span><ChevronRight size={15} /></button><div className="conversation-row-actions"><button className="icon-button" disabled={actionBusy} aria-label={`重命名对话 ${item.title}`} title="重命名对话" onClick={() => { setManagement({ conversation: item, mode: 'rename', title: item.title }); setError(''); }}><Pencil size={14} /></button><button className="icon-button" disabled={actionBusy} aria-label={`删除对话 ${item.title}`} title="删除对话" onClick={() => { setManagement({ conversation: item, mode: 'delete', title: item.title }); setError(''); }}><Trash2 size={14} /></button></div>{management?.conversation.id === item.id && <form className="conversation-management" aria-label="管理对话" onSubmit={event => void manageConversation(event)}>{management.mode === 'rename' ? <label>对话名称<input aria-label="对话名称" value={management.title} maxLength={160} required disabled={actionBusy} onChange={event => setManagement({ ...management, title: event.target.value })} /></label> : <><strong>删除「{item.title}」？</strong><p>只从历史隐藏，笔记、个人记忆和原始消息档案仍保留。</p></>}<div><button type="submit" className="text-button" disabled={actionBusy || (management.mode === 'rename' && !management.title.trim())}>{management.mode === 'rename' ? '保存对话名称' : '确认删除对话'}</button><button type="button" className="text-button" aria-label="取消管理对话" disabled={actionBusy} onClick={() => { setManagement(null); setError(''); }}>取消</button></div></form>}</div>)}</div>
+    {!conversations.length && <p className="conversation-empty">还没有历史对话。发送第一条消息后，会自动保存在这里。</p>}
+    {cursor && <button className="text-button" type="button" disabled={actionBusy} onClick={() => void loadHistory(cursor).catch((reason: unknown) => setError(errorMessage(reason)))}>加载更早对话</button>}
+  </section>, historySlot) : null;
+  return <><aside className="assistant-panel" aria-label="AI 助手">
     <header className="assistant-header"><div><span className="assistant-emblem"><Sparkles size={17} /></span><strong>AI 助手</strong></div><div className="assistant-header-actions">
-      <button className={`icon-button ${extraView === 'runtime' ? 'selected' : ''}`} aria-label="运行能力管理" title="运行能力管理" disabled={actionBusy} onClick={() => { setExtraView(extraView === 'runtime' ? null : 'runtime'); setHistoryOpen(false); }}><Settings2 size={17} /></button>
-      <button className={`icon-button ${extraView === 'memory' ? 'selected' : ''}`} aria-label="个人记忆" title="个人记忆" disabled={actionBusy} onClick={() => { setExtraView(extraView === 'memory' ? null : 'memory'); setHistoryOpen(false); }}><Brain size={17} /></button>
-      <button className={`icon-button ${extraView === 'tasks' ? 'selected' : ''}`} aria-label="后台任务" title="后台任务" disabled={actionBusy} onClick={() => { setExtraView(extraView === 'tasks' ? null : 'tasks'); setHistoryOpen(false); }}><Clock3 size={17} /></button>
-      <button className={`icon-button ${historyOpen ? 'selected' : ''}`} aria-label="历史对话" title="历史对话" disabled={actionBusy} onClick={() => { setExtraView(null); setHistoryOpen(!historyOpen); void loadHistory().catch((reason: unknown) => setError(errorMessage(reason))); }}><History size={17} /></button>
+      <button className={`icon-button ${extraView === 'runtime' ? 'selected' : ''}`} aria-label="运行能力管理" title="运行能力管理" disabled={actionBusy} onClick={() => { setExtraView(extraView === 'runtime' ? null : 'runtime'); }}><Settings2 size={17} /></button>
+      <button className={`icon-button ${extraView === 'memory' ? 'selected' : ''}`} aria-label="个人记忆" title="个人记忆" disabled={actionBusy} onClick={() => { setExtraView(extraView === 'memory' ? null : 'memory'); }}><Brain size={17} /></button>
+      <button className={`icon-button ${extraView === 'tasks' ? 'selected' : ''}`} aria-label="后台任务" title="后台任务" disabled={actionBusy} onClick={() => { setExtraView(extraView === 'tasks' ? null : 'tasks'); }}><Clock3 size={17} /></button>
+      <button className="icon-button" aria-label="历史对话" title="在侧栏管理对话" disabled={actionBusy} onClick={() => { setExtraView(null); setManagement(null); onShowHistory(); void loadHistory().catch((reason: unknown) => setError(errorMessage(reason))); }}><History size={17} /></button>
       <button className="icon-button" aria-label="新对话" title="新对话" disabled={actionBusy} onClick={() => newConversation()}><Plus size={17} /></button>
       <button className="icon-button" aria-label="收起 AI 助手" title="收起 AI 助手" onClick={onClose}><PanelRightClose size={17} /></button>
     </div></header>
     {backgroundNotice && <div className="background-task-notice" role="status">{backgroundNotice}<button className="text-button" onClick={() => setExtraView('tasks')}>查看后台任务</button></div>}
-    {extraView === 'runtime' ? <RuntimeManagement onClose={() => setExtraView(null)} /> : extraView === 'tasks' ? <BackgroundTasks onClose={() => setExtraView(null)} onOpenConversation={open} /> : extraView === 'skills' ? <PersonalSkills onClose={() => { setExtraView(null); setSkillRefresh(value => value + 1); }} /> : extraView === 'memory' ? <PersonalMemories onClose={() => setExtraView(null)} /> : extraView && detail ? <ConversationInsights key={`${detail.conversation.id}-${extraView}`} id={detail.conversation.id} mode={extraView} onClose={() => setExtraView(null)} /> : historyOpen ? <section className="conversation-history" aria-label="历史会话列表"><header><h2>历史对话</h2><button className="icon-button" aria-label="返回当前对话" disabled={actionBusy} onClick={() => { setHistoryOpen(false); setManagement(null); }}><ChevronLeft size={17} /></button></header><p>对话会自动保存，随时回来继续。</p><button className="text-button" disabled={actionBusy} onClick={() => { setError(''); void loadHistory().catch(reason => setError(errorMessage(reason))); }}>刷新历史对话</button><div className="conversation-list">{conversations.map(item => <div className="conversation-history-row" key={item.id}><button className={`conversation-item ${detail?.conversation.id === item.id ? 'selected' : ''}`} disabled={actionBusy} onClick={() => void open(item.id)}><MessageSquare size={16} /><span><strong>{item.title}</strong><small>{item.noteTitle ? `参考：${item.noteTitle}` : '独立对话'} · {time(item.updatedAt)}</small></span><ChevronRight size={15} /></button><div className="conversation-row-actions"><button className="icon-button" disabled={actionBusy} aria-label={`重命名对话 ${item.title}`} title="重命名对话" onClick={() => { setManagement({ conversation: item, mode: 'rename', title: item.title }); setError(''); }}><Pencil size={14} /></button><button className="icon-button" disabled={actionBusy} aria-label={`删除对话 ${item.title}`} title="删除对话" onClick={() => { setManagement({ conversation: item, mode: 'delete', title: item.title }); setError(''); }}><Trash2 size={14} /></button></div>{management?.conversation.id === item.id && <form className="conversation-management" aria-label="管理对话" onSubmit={event => void manageConversation(event)}>{management.mode === 'rename' ? <label>对话名称<input aria-label="对话名称" value={management.title} maxLength={160} required disabled={actionBusy} onChange={event => setManagement({ ...management, title: event.target.value })} /></label> : <><strong>删除「{item.title}」？</strong><p>只从历史隐藏，笔记、个人记忆和原始消息档案仍保留。</p></>}<div><button type="submit" className="text-button" disabled={actionBusy || (management.mode === 'rename' && !management.title.trim())}>{management.mode === 'rename' ? '保存对话名称' : '确认删除对话'}</button><button type="button" className="text-button" aria-label="取消管理对话" disabled={actionBusy} onClick={() => { setManagement(null); setError(''); }}>取消</button></div></form>}</div>)}{!conversations.length && <p className="conversation-empty">还没有历史对话。发送第一条消息后，会自动保存在这里。</p>}</div>{cursor && <button className="text-button" disabled={actionBusy} onClick={() => void loadHistory(cursor).catch((reason: unknown) => setError(errorMessage(reason)))}>加载更早对话</button>}</section> : <>
+    {extraView === 'runtime' ? <RuntimeManagement onClose={() => setExtraView(null)} /> : extraView === 'tasks' ? <BackgroundTasks onClose={() => setExtraView(null)} onOpenConversation={open} /> : extraView === 'skills' ? <PersonalSkills onClose={() => { setExtraView(null); setSkillRefresh(value => value + 1); }} /> : extraView === 'memory' ? <PersonalMemories onClose={() => setExtraView(null)} /> : extraView && detail ? <ConversationInsights key={`${detail.conversation.id}-${extraView}`} id={detail.conversation.id} mode={extraView} onClose={() => setExtraView(null)} /> : <>
       <div className="conversation-heading"><strong>{detail?.conversation.title ?? '新对话'}</strong><div className="conversation-context">{context ? <><span>参考笔记：{context.title}</span>{detail ? <button className="text-button" disabled={busy} onClick={() => void action(() => onOpenNote(context.id))}>打开参考笔记</button> : <button className="icon-button" aria-label="移除参考笔记" title="移除参考笔记" onClick={() => setNewContext(null)}><X size={13} /></button>}</> : <span>{unavailable ? '参考信息尚未恢复' : '未关联笔记'}</span>}</div>{detail?.conversation.noteId && active?.id !== detail.conversation.noteId && <p>当前查看的笔记不同，内容仍追加到上方关联的原笔记。{active && <button className="text-button" disabled={busy || posting} onClick={() => newConversation()}>为当前笔记新建对话</button>}</p>}{detail && !detail.conversation.noteId && active && <p>这是独立对话，不会写入当前笔记。<button className="text-button" disabled={busy || posting} onClick={() => newConversation()}>为当前笔记新建对话</button></p>}{detail && <div className="conversation-insight-links"><button className="text-button" onClick={() => setExtraView('state')}>本次对话状态</button><button className="text-button" onClick={() => setExtraView('archive')}>查看完整档案</button></div>}</div>
       <div ref={messageLog} className="assistant-content conversation-messages" role="log" aria-label="对话消息" aria-live="polite" aria-busy={loading}>
-        {loading ? <p className="conversation-empty"><Loader2 size={16} className="spin" />正在读取对话…</p> : unavailable ? <div className="conversation-welcome"><h2>暂时无法打开这段对话</h2><p>请刷新对话重试，或新建对话。恢复前不会另建会话或更换参考笔记。</p></div> : !detail ? <div className="conversation-welcome"><span className="welcome-icon"><Sparkles size={24} /></span><h2>从一个想法开始</h2><p>{context ? '描述你的想法，AI 会整理后自动追加到关联笔记，保留原文。不满意可以说“撤回”，也可以点击追加记录中的撤回按钮。' : '聊旅行、梳理会议，或一起完善想法。对话会自动保存，不会自动写入笔记。'}</p><div className="assistant-suggestions">{(context ? ['把这篇笔记整理成要点', '有哪些需要继续确认的问题？'] : ['一起规划一次京都旅行', '怎样整理会议记录更清晰？']).map((suggestion) => <button key={suggestion} onClick={() => changeInput(suggestion)}>{suggestion}<ChevronRight size={14} /></button>)}</div>{context && <button className="text-button" onClick={() => newConversation(true)}>不参考笔记，直接聊聊</button>}</div> : <>{detail.hasEarlierMessages && <button className="text-button" disabled={busy || posting || running} onClick={() => void action(async () => {}, true)}>载入较早消息及操作</button>}{detail.messages.map((message) => <article key={message.id} className={`conversation-message ${message.role}`} aria-label={message.role === 'user' ? '你的消息' : '助手回复'}>
+        {loading ? <p className="conversation-empty"><Loader2 size={16} className="spin" />正在读取对话…</p> : unavailable ? <div className="conversation-welcome"><h2>暂时无法打开这段对话</h2><p>请刷新对话重试，或新建对话。恢复前不会另建会话或更换参考笔记。</p></div> : !detail ? <div className="conversation-welcome"><span className="welcome-icon"><Sparkles size={24} /></span><h2>从一个想法开始</h2><p>{context ? '直接用对话说明要怎么改这篇笔记：普通补充会自动追加，整篇重写会先给出差异，点击“确认应用”后直接更新原笔记，不需要另存为新笔记；追加可以撤回。' : '聊旅行、梳理会议，或一起完善想法。对话会自动保存，不会自动写入笔记。'}</p><div className="assistant-suggestions">{(context ? ['把这篇笔记整理成要点', '有哪些需要继续确认的问题？'] : ['一起规划一次京都旅行', '怎样整理会议记录更清晰？']).map((suggestion) => <button key={suggestion} onClick={() => changeInput(suggestion)}>{suggestion}<ChevronRight size={14} /></button>)}</div>{context && <button className="text-button" onClick={() => newConversation(true)}>不参考笔记，直接聊聊</button>}</div> : <>{detail.hasEarlierMessages && <button className="text-button" disabled={busy || posting || running} onClick={() => void action(async () => {}, true)}>载入较早消息及操作</button>}{detail.messages.map((message) => <article key={message.id} className={`conversation-message ${message.role}`} aria-label={message.role === 'user' ? '你的消息' : '助手回复'}>
           <div className="message-meta"><strong>{message.role === 'user' ? '你' : 'AI 助手'}</strong><time dateTime={message.createdAt}>{time(message.createdAt)}</time></div>
           {message.content && <div className="message-text">{message.role === 'assistant' ? <SafeMarkdown>{message.content}</SafeMarkdown> : message.content}</div>}
           {message.status === 'running' && <div className="conversation-running" role="status"><Loader2 size={15} className="spin" /><span>正在回复，可以切换对话后再回来。</span></div>}
@@ -375,14 +505,28 @@ export function Assistant({ active, blocked, onClose, beforeSend, onNoteChange, 
           {message.role === 'assistant' && message.status === 'completed' && message.memorySuggestion && <MemorySuggestionCard suggestion={message.memorySuggestion} onManage={() => setExtraView('memory')} />}
           {message.noteChange && <section className="proposal conversation-proposal" aria-label="笔记追加记录"><span className="tag">{message.noteChange.kind === 'undo' ? '撤回已保存' : message.noteChange.undoneBy ? '已撤回' : '已追加到笔记'}</span><p>{message.noteChange.summary}</p>{message.noteChange.kind === 'append' && !message.noteChange.undoneBy && <><p>可撤回这次追加，保留其后补充的内容。原文或追加段已编辑时会停止撤回，不覆盖你的修改。</p><button className="text-button" disabled={busy || posting || running} onClick={() => void action(async () => { await beforeSend(message.noteChange!.noteId); await request(conversationView(`/api/conversations/${detail.conversation.id}/messages/${message.id}/undo`, fullTranscript.current), { method: 'POST' }); })}><RefreshCw size={13} />撤回本次追加</button></>}</section>}
           {message.proposal && <ProposalCard proposal={message.proposal} active={active} contextId={context?.id ?? null} busy={busy} onAccept={() => action(() => onAccept(message.proposal!))} onReject={() => action(async () => { await request(`/api/proposals/${message.proposal!.id}/reject`, { method: 'POST' }); })} />}
-          {message.role === 'assistant' && message.status === 'completed' && message.content && <div className="message-actions">{message.savedNote ? <button className="text-button" disabled={busy} onClick={() => void action(() => onOpenNote(message.savedNote!.id))}><Check size={13} />打开已存笔记</button> : <button className="text-button" disabled={busy} onClick={() => void action(() => onSaveReply(detail.conversation.id, message.id))}><FilePlus2 size={13} />保存为新笔记</button>}</div>}
+          {message.role === 'assistant' && message.status === 'completed' && message.content && !detail.conversation.noteId && <div className="message-actions">{message.savedNote ? <button className="text-button" disabled={busy} onClick={() => void action(() => onOpenNote(message.savedNote!.id))}><Check size={13} />打开已存笔记</button> : <button className="text-button" disabled={busy} onClick={() => void action(() => onSaveReply(detail.conversation.id, message.id))}><FilePlus2 size={13} />保存为新笔记</button>}</div>}
         </article>)}</>}<div ref={end} />
       </div>
     </>}
     {error && <div className="conversation-error" role="alert"><span>{error}</span><div>{current.current && <button className="text-button" onClick={() => { const id = current.current!; void refresh(id).then(() => setError('')).catch((reason: unknown) => setError(errorMessage(reason))); }}>刷新对话</button>}{pendingBackground.current && <button className="text-button" disabled={posting} onClick={() => void queueBackground(pendingBackground.current!)}>重试后台受理</button>}{current.current && pending.current.has(current.current) && <button className="text-button" disabled={posting} onClick={() => { const id = current.current!; void transmit(id, pending.current.get(id)!); }}>重试发送</button>}</div></div>}
-    {!historyOpen && !extraView && <TurnResources selected={contextNotes} onSelected={setContextNotes} skillId={skillId} onSkill={setSkillId} packageId={skillPackageId} onPackage={setSkillPackageId} autoSkill={autoSkill} onAutoSkill={setAutoSkill} materialScope={materialScope} onMaterialScope={setMaterialScope} allowWrites={allowWorkspaceWrites} onAllowWrites={setAllowWorkspaceWrites} disabled={waiting || busy || posting || (running && !backgroundMode) || loading || unavailable} onManage={() => setExtraView('skills')} refreshKey={skillRefresh} />}
-    {!historyOpen && !extraView && <form className="assistant-compose" onSubmit={(event) => void send(event)}><label className="task-compose-mode"><input type="checkbox" checked={streamMode} onChange={event=>setStreamMode(event.target.checked)}/><span>流式回显</span></label><label className="task-compose-mode"><input type="checkbox" checked={backgroundMode} disabled={waiting || busy || posting || loading || unavailable} onChange={event => setBackgroundMode(event.target.checked)} /><span>后台执行{backgroundMode && running ? ' · 追加要求将独立排队，不插入当前回合' : ' · 受理后可离开页面'}</span></label><label className="sr-only" htmlFor="assistant-message">发送给 AI 助手</label><textarea id="assistant-message" rows={3} maxLength={8000} placeholder={waiting ? '请先处理上方确认或补充信息，可先写下下一条想法…' : running ? '可以先写下下一条想法…' : '说说你的想法，或希望怎样调整笔记…'} value={input} onChange={(event) => changeInput(event.target.value)} onKeyDown={(event) => { if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing && !window.matchMedia('(pointer: coarse)').matches) { event.preventDefault(); void send(event); } }} /><div><span>{context ? '自动追加到关联笔记 · 可要求撤回' : '可检索个人资料 · 默认不修改'} · 对话自动保存</span><button className="send-button" type="submit" aria-label="发送消息" disabled={!input.trim() || (materialScope === 'selected' && contextNotes.length === 0) || waiting || (running && !backgroundMode) || posting || busy || loading || unavailable}>{posting ? <Loader2 size={16} className="spin" /> : <ArrowUp size={18} />}</button></div><p>未启用模型时会明确提示，不会伪造回复。</p></form>}
-  </aside>;
+    {!extraView && <TurnResources selected={contextNotes} onSelected={setContextNotes} skillId={skillId} onSkill={setSkillId} packageId={skillPackageId} onPackage={setSkillPackageId} autoSkill={autoSkill} onAutoSkill={setAutoSkill} materialScope={materialScope} onMaterialScope={setMaterialScope} allowWrites={allowWorkspaceWrites} onAllowWrites={setAllowWorkspaceWrites} disabled={waiting || busy || posting || (running && !backgroundMode) || loading || unavailable} onManage={() => setExtraView('skills')} refreshKey={skillRefresh} />}
+    {!extraView && <form className="assistant-compose" onSubmit={(event) => void send(event)}>
+      <div className="composer-options">
+        <label className="task-compose-mode"><input type="checkbox" checked={streamMode} onChange={event => setStreamMode(event.target.checked)} /><span>流式回显</span></label>
+        <label className="task-compose-mode"><input type="checkbox" checked={backgroundMode} disabled={waiting || busy || posting || loading || unavailable} onChange={event => setBackgroundMode(event.target.checked)} /><span>后台执行{backgroundMode && running ? ' · 追加要求将独立排队，不插入当前回合' : ' · 受理后可离开页面'}</span></label>
+      </div>
+      <div className="composer-card">
+        <label className="sr-only" htmlFor="assistant-message">发送给 AI 助手</label>
+        <textarea ref={voiceTextarea} id="assistant-message" rows={3} maxLength={8000} placeholder={waiting ? '请先处理上方确认或补充信息，可先写下下一条想法…' : running ? '可以先写下下一条想法…' : '说说你的想法，或希望怎样调整笔记…'} value={input} onChange={(event) => changeInput(event.target.value)} onKeyDown={(event) => { if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing && !window.matchMedia('(pointer: coarse)').matches) { event.preventDefault(); void send(event); } }} />
+        <div className="composer-toolbar">
+          <button type="button" className={`chat-voice-button${voiceRecording ? ' recording' : ''}`} title={voiceTranscribing ? '正在转写语音…' : voiceLabel} aria-label={voiceLabel} disabled={unavailable || loading || posting || voiceTranscribing} onClick={() => void toggleVoiceInput()}>{voiceTranscribing ? <Loader2 size={14} className="spin" /> : voiceRecording ? <Square size={13} fill="currentColor" /> : <AudioLines size={15} />}<span>{voiceTranscribing ? '正在转写…' : voiceRecording ? `结束语音输入 ${voiceTime}` : '语音输入'}</span></button>
+          <span className="composer-hint">{context ? '改写需确认 · 追加可撤回 · 自动保存' : '默认不修改笔记 · 自动保存'}</span>
+          <button className="send-button" type="submit" aria-label="发送消息" disabled={voiceRecording || voiceTranscribing || !input.trim() || (materialScope === 'selected' && contextNotes.length === 0) || waiting || (running && !backgroundMode) || posting || busy || loading || unavailable}>{posting ? <Loader2 size={16} className="spin" /> : <ArrowUp size={18} />}</button>
+        </div>
+      </div>
+    </form>}
+  </aside>{historyPanel}</>;
 }
 
 function ProposalCard({ proposal, active, contextId, busy, onAccept, onReject }: { proposal: Proposal; active: Note | null; contextId: string | null; busy: boolean; onAccept(): Promise<void>; onReject(): Promise<void> }) {
@@ -392,6 +536,6 @@ function ProposalCard({ proposal, active, contextId, busy, onAccept, onReject }:
   const canApply = pending && !stale && !expired && active?.id === proposal.noteId && contextId === proposal.noteId && !active.deletedAt;
   return <section className="proposal conversation-proposal" aria-label="笔记修改建议"><span className="tag">{proposal.status === 'accepted' ? '已应用' : proposal.status === 'rejected' ? '已拒绝' : expired ? '已过期' : '待你确认'}</span><h3>{proposal.title}</h3><p>{proposal.summary}</p>
     <details open={pending}><summary>查看建议与修改内容</summary>{active?.id === proposal.noteId && <div className="text-diff" aria-label="正文文字差异">{diffLines(documentToText(active.document), documentToText(proposal.document)).map((line, index) => <div className={`diff-line ${line.kind}`} key={index}><span aria-hidden="true">{line.kind === 'added' ? '+' : line.kind === 'removed' ? '−' : ' '}</span><pre>{line.text || ' '}</pre></div>)}</div>}<div className="diff-section proposed"><h4>{proposal.title}</h4><pre>{documentToText(proposal.document) || '空白笔记'}</pre><details><summary>完整结构 · 格式与附件</summary><pre>{JSON.stringify(proposal.document, null, 2)}</pre></details></div></details>
-    {pending && <><p className="proposal-warning">{stale ? '笔记已有新版本，此建议不能直接应用。' : expired ? '建议已过期，可以在此对话中重新提出修改请求。' : active?.id !== proposal.noteId ? '请先打开参考笔记，再检查并应用建议。' : `基于笔记版本 ${proposal.baseRevision}，确认后才会修改原文。`}</p><div className="proposal-actions"><button className="primary-button" disabled={busy || !canApply} onClick={() => void onAccept()}>确认应用</button><button className="secondary-button" disabled={busy} onClick={() => void onReject()}>拒绝</button></div></>}
+    {pending && <><p className="proposal-warning">{stale ? '笔记已有新版本，此建议不能直接应用。' : expired ? '建议已过期，可以在此对话中重新提出修改请求。' : active?.id !== proposal.noteId ? '请先打开参考笔记，再检查并应用建议。' : `基于笔记版本 ${proposal.baseRevision}，确认应用后直接更新当前关联笔记，不需要另存为新笔记。`}</p><div className="proposal-actions"><button className="primary-button" disabled={busy || !canApply} onClick={() => void onAccept()}>确认应用</button><button className="secondary-button" disabled={busy} onClick={() => void onReject()}>拒绝</button></div></>}
   </section>;
 }

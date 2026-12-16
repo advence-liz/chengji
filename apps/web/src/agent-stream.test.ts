@@ -30,6 +30,16 @@ it('receives a real partial chunk before the HTTP stream finishes',async()=>{
  controller!.enqueue(new TextEncoder().encode(frame({id:2,requestId,event:{kind:'turn_end',status:'completed'}})));controller!.close();await pending;
  expect(events[0]).toEqual(envelope(1,'第一段'));
 });
+it('lets the server close the stream after the terminal frame instead of cancelling the response',async()=>{
+ const cancel=vi.fn();let controller:ReadableStreamDefaultController<Uint8Array>|undefined;
+ const response=new Response(new ReadableStream<Uint8Array>({start(value){controller=value;},cancel}),{headers:{'Content-Type':'text/event-stream'}});
+ vi.stubGlobal('fetch',vi.fn(async()=>response));let resolved=false;
+ const pending=streamConversation('/api/conversations',{method:'POST',body:'{}'},{requestId,signal:new AbortController().signal,onEvent:vi.fn(),onNotice:vi.fn()}).then(()=>{resolved=true;});
+ controller!.enqueue(new TextEncoder().encode(frame({id:1,requestId,event:{kind:'turn_end',status:'completed'}})));
+ await new Promise(resolve=>setTimeout(resolve,20));
+ expect(cancel).not.toHaveBeenCalled();expect(resolved).toBe(false);
+ controller!.close();await pending;expect(resolved).toBe(true);expect(cancel).not.toHaveBeenCalled();
+});
 it('accepts a server JSON response without sending a second request',async()=>{
  const detail={conversation:{id:'synthetic'},messages:[]};const fetcher=vi.fn(async()=>Response.json(detail));vi.stubGlobal('fetch',fetcher);
  const result=await streamConversation('/api/conversations',{method:'POST',body:'{}'},{requestId,signal:new AbortController().signal,onEvent:vi.fn(),onNotice:vi.fn()});

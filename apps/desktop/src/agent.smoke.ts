@@ -15,7 +15,7 @@ const original = '# 合成旅行计划\n周六参观博物馆。\n';
 const replacement = `${original}本机 Agent 验收通过。\n`;
 await writeFile(file, original);
 const application = await _electron.launch({
-  executablePath: path.join(packagedApp, 'Contents/MacOS/AI Notes'),
+  executablePath: path.join(packagedApp, 'Contents/MacOS/Chengji'),
   args: [`--user-data-dir=${path.join(output, 'profile')}`, '--local-files'],
   env: {
     PATH: process.env.PATH ?? '', HOME: process.env.HOME ?? '',

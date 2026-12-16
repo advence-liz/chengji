@@ -37,6 +37,8 @@ const navigate = async path => { await page.goto(origin + base + path); await pa
 try {
   await navigate('');
   await page.getByRole('heading', { name:/把个人记录变成可用资料/ }).waitFor();
+  assert.equal(await page.locator('meta[name="robots"][content*="noindex"]').count(), 0, 'Public docs must be indexable');
+  assert.ok((await page.title()).includes('澄记 Chengji'), 'Site title must use the public product name');
   await page.locator('.VPNavBarMenu').getByRole('link', { name:'使用手册', exact:true }).click();
   await page.getByRole('heading', { name:/按任务阅读完整使用手册/ }).waitFor();
   await page.getByRole('link', { name:'快速开始', exact:true }).first().click();
@@ -50,6 +52,16 @@ try {
   assert.ok(await page.locator('.VPLocalSearchBox').innerText().then(text => text.includes('原文件')));
   await page.keyboard.press('Escape');
   checks.push('local-full-text-search');
+
+  await navigate('en/');
+  await page.getByRole('heading', { name:/Turn personal records into useful material/ }).waitFor();
+  await page.getByRole('link', { name:'Quick start', exact:true }).first().click();
+  await page.getByRole('heading', { name:/Create your first note in your own space/ }).waitFor();
+  await page.locator('.VPNavBarSearch button').click();
+  await search.fill('Desktop');
+  await page.locator('.VPLocalSearchBox a').first().waitFor();
+  await page.keyboard.press('Escape');
+  checks.push('english-home-quick-start-and-search');
 
   await navigate('technical/clients.html');
   await page.locator('.vp-doc svg').first().waitFor({ timeout:30000 });
@@ -65,14 +77,15 @@ try {
 
   await navigate('technical/agent-runtime.html');
   await page.locator('.vp-doc svg').first().waitFor({ timeout:30000 });
-  const delegationDiagram = await page.locator('.vp-doc svg').first().textContent();
-  assert.ok(delegationDiagram?.includes('Master') && delegationDiagram.includes('Worker'), 'Master/Worker diagram must render actual nodes');
+  await page.waitForFunction(() => [...document.querySelectorAll('.vp-doc svg')].some(svg => (svg.textContent ?? '').includes('Master') && (svg.textContent ?? '').includes('Worker')), undefined, { timeout:30000 });
+  const delegationDiagram = await page.evaluate(() => [...document.querySelectorAll('.vp-doc svg')].map(svg => svg.textContent ?? '').find(text => text.includes('Master') && text.includes('Worker')) ?? '');
+  assert.ok(delegationDiagram.includes('Master') && delegationDiagram.includes('Worker'), 'Master/Worker diagram must render actual nodes');
   assert.ok(await page.locator('.vp-doc').innerText().then(text => text.includes('最多两个 Worker 并行')));
   checks.push('rendered-master-worker-delegation');
 
   await page.setViewportSize({ width:390, height:844 });
   await page.emulateMedia({ colorScheme:'dark' });
-  for (const path of ['', 'guide/library.html', 'technical/agent-runtime.html', 'technical/clients.html', 'technical/engineering-and-operations.html', 'development.html', 'architecture/README.html']) {
+  for (const path of ['', 'guide/library.html', 'technical/agent-runtime.html', 'technical/clients.html', 'technical/engineering-and-operations.html', 'development.html', 'architecture/README.html', 'en/', 'en/quick-start.html']) {
     await navigate(path);
     const geometry = await page.evaluate(() => ({ viewport:innerWidth, document:document.documentElement.scrollWidth }));
     assert.ok(geometry.document <= geometry.viewport, `Horizontal overflow at ${path}: ${JSON.stringify(geometry)}`);
@@ -85,7 +98,7 @@ try {
   checks.push('phone-navigation');
   assert.deepEqual(errors, [], 'Documentation runtime errors');
   assert.deepEqual(missing, [], 'Documentation assets or pages missing');
-  console.log(JSON.stringify({ passed:true, base, checks, browser:'isolated Chromium', modelCalls:0, publicPublishing:false }));
+  console.log(JSON.stringify({ passed:true, base, checks, browser:'isolated Chromium', modelCalls:0, publicPublishing:true }));
 } finally {
   await context.close();
   await browser.close();

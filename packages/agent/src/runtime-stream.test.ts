@@ -130,6 +130,17 @@ it('settles cancelled tool work and frees run slots without retrying models', as
   await expect(runAgent({model:fakeModel().respond(new AIMessage('Next')),tools:[],systemPrompt:'Read',messages:[new HumanMessage('Hi')],onStreamEvent:async()=>{}})).resolves.toBe('Next');
 });
 
+it('does not permanently drop stream events when persisting one event is briefly slow', async () => {
+  const events: Record<string, unknown>[] = [];
+  const lookup = tool(() => 'facts', { name: 'lookup', description: 'read', schema: z.object({}) });
+  const model = fakeModel().respondWithTools([{ name: 'lookup', args: {} }]).respond(new AIMessage('Done'));
+  const result = await runAgent({ model, tools: [lookup], systemPrompt: 'Answer', messages: [new HumanMessage('Hi')], onStreamEvent: async event => { events.push(event); await new Promise(resolve => setTimeout(resolve, 150)); } });
+  expect(result).toBe('Done');
+  expect(events.filter(event => event.kind === 'tool_start')).toHaveLength(1);
+  expect(events.filter(event => event.kind === 'tool_end')).toHaveLength(1);
+  expect(events).toContainEqual(expect.objectContaining({ kind: 'text_final', role: 'master', text: 'Done' }));
+});
+
 it('a hanging callback cannot prevent final response or hold tools indefinitely', async () => {
   const model=fakeModel().respond(new AIMessage('Final'));
   await expect(runAgent({model,tools:[],systemPrompt:'Answer',messages:[new HumanMessage('Hi')],onStreamEvent:async()=>new Promise<void>(()=>{})})).resolves.toBe('Final');

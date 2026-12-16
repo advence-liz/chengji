@@ -15,7 +15,7 @@ const env = { PATH: process.env.PATH ?? '', HOME: process.env.HOME ?? '', AI_NOT
 let application: Awaited<ReturnType<typeof _electron.launch>> | undefined;
 let passed = false;
 try {
-  application = await _electron.launch({ executablePath: join(packaged, 'Contents/MacOS/AI Notes'), args: [`--user-data-dir=${profile}`], env, timeout: 30_000 });
+  application = await _electron.launch({ executablePath: join(packaged, 'Contents/MacOS/Chengji'), args: [`--user-data-dir=${profile}`], env, timeout: 30_000 });
   const page = await application.firstWindow();
   await expect(page).toHaveURL('app://notes/');
   await page.getByRole('button', { name: '请求分流', exact: true }).click();

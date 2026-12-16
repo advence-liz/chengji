@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { developmentEnvironment } from '../scripts/dev.ts';
+import { developmentEnvironment, externalDevelopmentEnvironment } from '../scripts/dev.ts';
 
 describe('one-command hot development', () => {
   it('proxies Web hot reload to the explicitly isolated API rather than a retained acceptance service', async () => {
@@ -19,6 +19,7 @@ describe('one-command hot development', () => {
     expect(database.pathname).toBe('/ainotes_hot');
     expect(database.password).toBe('synthetic-local-db');
     expect(env.AI_NOTES_DATA_DIR).toMatch(/\.data\/hot-dev$/);
+    expect(env.AI_NOTES_WHISPER_MODEL_DIR).toMatch(/\.data\/whisper-model$/);
     expect(env.AI_NOTES_PORT).toBe('4342');
     expect(env.AI_NOTES_AUTH_BASE_URL).toBe('http://127.0.0.1:4343');
     expect(env.AI_NOTES_DEV_API_ORIGIN).toBe('http://127.0.0.1:4342');
@@ -35,5 +36,19 @@ describe('one-command hot development', () => {
     const explicit = developmentEnvironment({ AI_NOTES_ENABLE_MODEL: '1', DEEPSEEK_API_KEY: 'explicit-deepseek' }, runtime);
     expect(explicit.DEEPSEEK_API_KEY).toBe('explicit-deepseek');
     expect(explicit.AI_NOTES_MODEL_PROVIDER).toBe('deepseek');
+  });
+
+  it('uses a persistent loopback PostgreSQL database for hot development while keeping a stable isolated auth secret', () => {
+    const first = externalDevelopmentEnvironment({}, 'postgres://ainotes@127.0.0.1:55440/ainotes_hot');
+    const second = externalDevelopmentEnvironment({ PATH: '/bin' }, 'postgres://ainotes@127.0.0.1:55440/ainotes_hot');
+    expect(first.AI_NOTES_DATABASE_URL).toBe('postgres://ainotes@127.0.0.1:55440/ainotes_hot');
+    expect(first.AI_NOTES_AUTH_SECRET).toBe(second.AI_NOTES_AUTH_SECRET);
+    expect(first.AI_NOTES_AUTH_SECRET).toHaveLength(64);
+    expect(first.AI_NOTES_DATA_DIR).toMatch(/\.data\/hot-dev$/);
+    expect(first.AI_NOTES_WHISPER_MODEL_DIR).toMatch(/\.data\/whisper-model$/);
+    expect(first.AI_NOTES_ENABLE_MODEL).toBe('0');
+    expect(() => externalDevelopmentEnvironment({}, 'postgres://ainotes@10.0.0.2:55440/ainotes_hot')).toThrow(/local PostgreSQL/);
+    expect(() => externalDevelopmentEnvironment({}, 'postgres://ainotes@127.0.0.1:55440/ainotes_hot?host=10.0.0.2')).toThrow(/query overrides/);
+    expect(() => externalDevelopmentEnvironment({}, 'postgres://ainotes@127.0.0.1:55440/other;drop')).toThrow(/plain identifier/);
   });
 });

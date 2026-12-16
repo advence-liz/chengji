@@ -11,9 +11,9 @@ export function transferEnvironment(parent: NodeJS.ProcessEnv): Record<string, s
 }
 
 export function packagedTransferExecutable(application: string) {
-  if (process.platform === 'win32' && process.arch === 'x64' && /[\\/]AI Notes\.exe$/i.test(application)) return application;
-  if (process.platform === 'darwin' && application.endsWith('.app')) return join(application, 'Contents', 'MacOS', 'AI Notes');
-  throw new Error('Expected a packaged macOS .app or Windows x64 AI Notes.exe for this host');
+  if (process.platform === 'win32' && process.arch === 'x64' && /[\\/]Chengji\.exe$/i.test(application)) return application;
+  if (process.platform === 'darwin' && application.endsWith('.app')) return join(application, 'Contents', 'MacOS', 'Chengji');
+  throw new Error('Expected a packaged macOS .app or Windows x64 Chengji.exe for this host');
 }
 
 export async function transferDesktopData(args: string[], parent = process.env) {
@@ -32,7 +32,7 @@ export async function transferDesktopData(args: string[], parent = process.env) 
     if (existing) throw new Error('Restore profile must not exist; no existing user data will be overwritten');
   }
   const executable = packagedTransferExecutable(values['--app']);
-  if (!(await lstat(executable)).isFile()) throw new Error('Expected a regular packaged AI Notes executable');
+  if (!(await lstat(executable)).isFile()) throw new Error('Expected a regular packaged Chengji executable');
   const argument = mode === 'backup' ? values['--output'] : values['--from'];
   const result = spawnSync(executable, [`--user-data-dir=${values['--profile']}`, `--ai-notes-workspace-${mode}=${argument}`], {
     env: transferEnvironment(parent), timeout: 310_000, encoding: 'utf8', maxBuffer: 1024 * 1024,
@@ -46,7 +46,7 @@ export async function transferDesktopData(args: string[], parent = process.env) 
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  if (process.argv.length === 3 && process.argv[2] === '--help') console.log('Usage: pnpm exec tsx scripts/desktop-data.ts backup --app <absolute .app or Windows x64 AI Notes.exe> --profile <closed profile> --output <new backup directory>\n       pnpm exec tsx scripts/desktop-data.ts restore --app <absolute .app or Windows x64 AI Notes.exe> --profile <new nonexistent profile> --from <backup directory>\nPackaged macOS or Windows x64 application required. The application acquires its profile lock before copying the closed PGlite workspace. Backups include notes, assets, versions, conversations and memories; not API keys, browser sessions or original-file permissions/history. Protect private backups. SHA256 detects corruption, not authenticity; restore only trusted backups. Database format is pinned to PGlite 0.6.3. Never copy an open workspace or overwrite an existing profile.');
+  if (process.argv.length === 3 && process.argv[2] === '--help') console.log('Usage: pnpm exec tsx scripts/desktop-data.ts backup --app <absolute .app or Windows x64 Chengji.exe> --profile <closed profile> --output <new backup directory>\n       pnpm exec tsx scripts/desktop-data.ts restore --app <absolute .app or Windows x64 Chengji.exe> --profile <new nonexistent profile> --from <backup directory>\nPackaged macOS or Windows x64 application required. The application acquires its profile lock before copying the closed PGlite workspace. Backups include notes, assets, versions, conversations and memories; not API keys, browser sessions or original-file permissions/history. Protect private backups. SHA256 detects corruption, not authenticity; restore only trusted backups. Database format is pinned to PGlite 0.6.3. Never copy an open workspace or overwrite an existing profile.');
   else try { console.log(JSON.stringify(await transferDesktopData(process.argv.slice(2)))); }
   catch (error) { console.error(error instanceof Error ? error.message : 'Desktop transfer failed'); process.exitCode = 1; }
 }

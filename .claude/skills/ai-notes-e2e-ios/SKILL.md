@@ -1,6 +1,6 @@
 ---
 name: ai-notes-e2e-ios
-description: AI Notes Expo iOS 模拟器或 iPhone 测试机原生端到端；说验 iOS、iPhone、XCTest、相册或录音时使用。
+description: 澄记 Chengji Expo iOS 模拟器或 iPhone 测试机原生端到端；说验 iOS、iPhone、XCTest、相册或录音时使用。
 ---
 
 # iOS 端到端验收

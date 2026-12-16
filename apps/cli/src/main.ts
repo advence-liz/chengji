@@ -5,7 +5,7 @@ import { join, resolve } from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import { LocalFileWorkspace } from '../../../packages/local-files/src/index.ts';
 
-const help = `AI Notes · 个人笔记本地工具
+const help = `澄记 Chengji · 个人笔记本地工具
 
 pnpm cli file read --root <目录> --file <相对路径>
 pnpm cli file propose --root <目录> --file <相对路径> --replacement <新内容文件>

@@ -54,8 +54,24 @@ try {
   wave.writeUInt32LE(16, 16); wave.writeUInt16LE(1, 20); wave.writeUInt16LE(1, 22);
   wave.writeUInt32LE(8000, 24); wave.writeUInt32LE(16000, 28); wave.writeUInt16LE(2, 32); wave.writeUInt16LE(16, 34);
   wave.write('data', 36); wave.writeUInt32LE(wave.length - 44, 40);
+  const transcriptionProbe = await page!.evaluate(async () => {
+    const silence = new Uint8Array(16044);
+    const view = new DataView(silence.buffer);
+    silence.set([82, 73, 70, 70], 0); view.setUint32(4, silence.length - 8, true); silence.set([87, 65, 86, 69], 8);
+    silence.set([102, 109, 116, 32], 12); view.setUint32(16, 16, true); view.setUint16(20, 1, true); view.setUint16(22, 1, true);
+    view.setUint32(24, 8000, true); view.setUint32(28, 16000, true); view.setUint16(32, 2, true); view.setUint16(34, 16, true);
+    silence.set([100, 97, 116, 97], 36); view.setUint32(40, 16000, true);
+    const form = new FormData(); form.append('file', new File([silence], 'silence.wav', { type: 'audio/wav' }));
+    const response = await fetch('/api/transcription', { method: 'POST', body: form });
+    return { status: response.status, body: await response.json() };
+  });
+  expect(transcriptionProbe.status, JSON.stringify(transcriptionProbe.body)).toBe(200);
+  expect(transcriptionProbe.body).toEqual({ text: '', model: expect.stringContaining('whisper-small') });
+  checks.push('packaged offline Whisper model and worker transcribe a silent WAV without remote API, Docker or host ffmpeg');
   await upload('上传录音', 'silence.wav', 'audio/wav', wave);
   await expect(page.locator('.note-prose audio')).toBeVisible();
+  await expect(page.getByText('未识别到语音内容，录音已保留。', { exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: '录制系统声音', exact: true })).toBeVisible();
   await expect(page.getByText('已保存', { exact: true })).toBeVisible();
   await app.close();
   app = undefined;

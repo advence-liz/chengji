@@ -252,9 +252,21 @@ export function registerBackgroundTasks(app: FastifyInstance, { pool, requireUse
       else {
         const serialized = JSON.stringify(result ?? null);
         const output = Buffer.byteLength(serialized) > 2 * 1024 * 1024 ? { truncated: true, conversationId: payload.conversationId, notice: '任务已结束，完整结果请打开对话查看。' } : result ?? null;
-        const completed = await finishUpdate(`UPDATE background_tasks SET status='completed',progress=1,result=$3,error=NULL,finished_at=now(),updated_at=now()
-          WHERE id=$1 AND owner_token=$2 AND status='running' AND cancel_requested=false AND lease_expires_at>now()`, [run.id, run.token, JSON.stringify(output)]);
-        if (!completed.rowCount) {
+        // Complete and promote a queued followup atomically so observers never see a transient terminal task between the two turns.
+        const completed = await transaction(pool, async client => {
+          await queueLock(client);
+          const updated = await client.query(`UPDATE background_tasks SET status='completed',progress=1,result=$3,error=NULL,finished_at=now(),updated_at=now()
+            WHERE id=$1 AND owner_token=$2 AND status='running' AND cancel_requested=false AND lease_expires_at>now() RETURNING *`, [run.id, run.token, JSON.stringify(output)]);
+          if (!updated.rowCount) return false;
+          const task = updated.rows[0] as Row;
+          if (task.active_followup) await client.query("UPDATE background_task_followups SET status='completed',error=NULL,updated_at=now() WHERE task_id=$1 AND id=$2 AND status='running'", [run.id, task.active_followup]);
+          else await client.query('UPDATE background_tasks SET original_completed=true WHERE id=$1', [run.id]);
+          await finalizeWorkers(client, task);
+          const pending = await client.query("SELECT id FROM background_task_followups WHERE task_id=$1 AND status='queued' ORDER BY created_at,id LIMIT 1", [run.id]);
+          if (pending.rowCount) await client.query("UPDATE background_tasks SET status='queued',active_followup=NULL,owner_token=NULL,lease_expires_at=NULL,finished_at=NULL WHERE id=$1 AND owner_token=$2", [run.id, run.token]);
+          return true;
+        });
+        if (!completed) {
           await finishUpdate(`UPDATE background_tasks SET status=CASE WHEN cancel_requested THEN 'cancelled' ELSE 'failed' END,
             result=NULL,error=CASE WHEN cancel_requested THEN $3 ELSE $4 END,progress=0,finished_at=now(),updated_at=now()
             WHERE id=$1 AND owner_token=$2 AND status='running'`, [run.id, run.token, cancelled, interrupted]);
@@ -264,7 +276,8 @@ export function registerBackgroundTasks(app: FastifyInstance, { pool, requireUse
       if (run.controller.signal.aborted) await markAborted(run);
       else if (reason instanceof DomainError && ['AGENT_WAITING_APPROVAL','AGENT_WAITING_INPUT'].includes(reason.code)) {
         await finishUpdate(`UPDATE background_tasks SET status=CASE WHEN cancel_requested THEN 'cancelled' WHEN resume_requested THEN 'queued' ELSE $3 END,
-          resume_requested=false,result=NULL,error=CASE WHEN cancel_requested THEN $4 ELSE NULL END,finished_at=CASE WHEN cancel_requested THEN now() ELSE NULL END,updated_at=now()
+          resume_requested=false,result=NULL,error=CASE WHEN cancel_requested THEN $4 ELSE NULL END,finished_at=CASE WHEN cancel_requested THEN now() ELSE NULL END,
+          owner_token=CASE WHEN cancel_requested THEN owner_token ELSE NULL END,lease_expires_at=CASE WHEN cancel_requested THEN lease_expires_at ELSE NULL END,updated_at=now()
           WHERE id=$1 AND owner_token=$2 AND status='running' AND lease_expires_at>now()`, [run.id,run.token,reason.code==='AGENT_WAITING_APPROVAL'?'waiting_approval':'waiting_input',cancelled]);
       }
       else await finishUpdate(`UPDATE background_tasks SET status=CASE WHEN cancel_requested THEN 'cancelled' ELSE 'failed' END,

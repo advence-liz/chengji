@@ -1,6 +1,6 @@
 {
   "expo": {
-    "name": "AI Notes",
+    "name": "Chengji",
     "slug": "ai-notes-personal",
     "scheme": "ainotes",
     "version": "0.1.0",
@@ -15,8 +15,20 @@
     },
     "plugins": [
       "expo-secure-store",
-      ["expo-audio", { "microphonePermission": "允许 AI Notes 录制音频并保存到你的笔记。" }],
-      ["expo-image-picker", { "photosPermission": "选择图片并添加到你的笔记。", "cameraPermission": false, "microphonePermission": false }]
+      [
+        "expo-audio",
+        {
+          "microphonePermission": "允许澄记录制音频并保存到你的笔记。"
+        }
+      ],
+      [
+        "expo-image-picker",
+        {
+          "photosPermission": "选择图片并添加到你的笔记。",
+          "cameraPermission": false,
+          "microphonePermission": false
+        }
+      ]
     ]
   }
 }

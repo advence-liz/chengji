@@ -1,6 +1,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { expect, it } from 'vitest';
+import { parse } from 'yaml';
 import { checksForModule, moduleCatalog } from '../scripts/maintain.ts';
 import { verificationSteps } from '../scripts/verify.ts';
 
@@ -25,7 +26,7 @@ it('separates the product handbook from comprehensive technical documentation', 
   expect(required.filter(path => !existsSync(join(root, path))), 'Every reader needs a stable documentation entry').toEqual([]);
 });
 
-it('keeps documentation deployable under a project prefix without enabling public publishing', () => {
+it('publishes bilingual public documentation through a pinned project-prefix Pages workflow', () => {
   const configPath = join(root, 'doc/.vitepress/config.mts');
   expect(existsSync(configPath), 'Project-prefix configuration must exist').toBe(true);
   const config = readFileSync(configPath, 'utf8');
@@ -33,6 +34,18 @@ it('keeps documentation deployable under a project prefix without enabling publi
   expect(config).toContain("outDir: '../dist/docs'");
   expect(config).toContain("cacheDir: '../.data/docs-cache'");
   expect(config).toContain("provider: 'local'");
+  expect(config).toContain('澄记 Chengji');
+  expect(config).toContain('locales');
+  expect(config).toContain('/en/');
   expect(config).not.toContain('ignoreDeadLinks: true');
-  expect(existsSync(join(root, '.github/workflows/pages.yml')), 'Public deployment requires a separate decision').toBe(false);
+  expect(config).not.toContain('noindex');
+  expect(existsSync(join(root, 'doc/en/index.md')), 'English landing page must exist').toBe(true);
+  expect(existsSync(join(root, 'doc/en/quick-start.md')), 'English quick start must exist').toBe(true);
+  const workflowPath = join(root, '.github/workflows/pages.yml');
+  expect(existsSync(workflowPath), 'Public documentation workflow must exist').toBe(true);
+  const workflow = parse(readFileSync(workflowPath, 'utf8'));
+  expect(workflow.permissions).toEqual({ contents: 'read', pages: 'write', 'id-token': 'write' });
+  const build = workflow.jobs.build.steps as { uses?: string; run?: string; with?: Record<string, string>; env?: Record<string, string> }[];
+  expect(build.some(step => step.uses?.startsWith('actions/upload-pages-artifact@') && step.with?.path === 'dist/docs')).toBe(true);
+  expect(build.some(step => step.run?.includes('pnpm docs:build') && step.env?.DOCS_BASE?.includes('github.event.repository.name'))).toBe(true);
 });

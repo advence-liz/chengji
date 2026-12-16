@@ -16,7 +16,7 @@ const directory=await mkdtemp(resolve(`.data/desktop-memory-${mode}-`)),profile=
 let application:ElectronApplication|undefined,failure:unknown,phase='initialize';
 const errors:string[]=[],outside:string[]=[],checks:string[]=[];
 const launch=async()=>{
-  application=await _electron.launch({executablePath:join(packaged,'Contents/MacOS/AI Notes'),args:[`--user-data-dir=${profile}`],env:{PATH:process.env.PATH??'',HOME:process.env.HOME??'',AI_NOTES_ENABLE_MODEL:'0',LANGCHAIN_TRACING:'',LANGSMITH_TRACING:'false',LANGSMITH_TRACING_V2:'false',LANGCHAIN_TRACING_V2:'false',LANGSMITH_OTEL_ENABLED:'false',OTEL_ENABLED:'false'},timeout:60000});
+  application=await _electron.launch({executablePath:join(packaged,'Contents/MacOS/Chengji'),args:[`--user-data-dir=${profile}`],env:{PATH:process.env.PATH??'',HOME:process.env.HOME??'',AI_NOTES_ENABLE_MODEL:'0',LANGCHAIN_TRACING:'',LANGSMITH_TRACING:'false',LANGSMITH_TRACING_V2:'false',LANGCHAIN_TRACING_V2:'false',LANGSMITH_OTEL_ENABLED:'false',OTEL_ENABLED:'false'},timeout:60000});
   const page=await application.firstWindow({timeout:60000});page.on('pageerror',()=>errors.push('renderer-error'));page.on('request',request=>{if(/^https?:/.test(request.url()))outside.push(new URL(request.url()).origin);});
   await expect(page.getByRole('button',{name:'新对话',exact:true})).toBeVisible({timeout:30000});return page;
 };
